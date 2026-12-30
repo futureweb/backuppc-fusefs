@@ -2,7 +2,7 @@
 
 # backuppc-fusefs.pl - mount BackupPC backups as a read-only filesystem
 #
-# Version 0.9.1
+# Version 0.9.2
 # Copyright (C) 2026  Jeffrey J. Kosowsky
 #
 #------------------------------------------------------------------------------------------
@@ -103,6 +103,7 @@
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
+#   0.9.2   2026-12-30   Documented how to search all versions of a file with grep.
 #   0.9.1   2026-12-30   The default filesystem name is backuppc-fusefs. Added --no-foreground
 #                        and --no-correct-links. Added a warning if all users can read all
 #                        files. Added tables of all options to the manual. A backup whose list
@@ -210,6 +211,27 @@ November 2. Versions can be used like any other file:
   $ diff 2026-03-01* 2026-11-02*
   $ cp 2026-03-01* /tmp/fstab.old
 
+Searching all versions of a file shows when a line was added or removed. The option B<-l> of
+L<grep(1)> lists the versions that contain the line, and B<-L> those that do not:
+
+  $ cd /mnt/backups/versions/myhost/etc
+  $ grep -l '^iperf3:' passwd/*
+  passwd/2025-04-10T12:00:01
+  passwd/2025-05-27T16:48:39
+  $ grep -L '^iperf3:' passwd/*
+  passwd/2024-02-21T01:00:02
+
+In this example, the line was added between the backup of April 10, 2025 and the backup preceding
+it. The following command searches all versions of all files in two directories, including deleted
+files:
+
+  $ grep -Rls 'iperf3' default init.d
+
+The option B<-R> is required, because B<-r> ignores symlinks and therefore finds nothing. The
+option B<-s> suppresses error messages about symlinks whose target does not exist. An absolute
+symlink in a backup, such as F</etc/localtime>, refers to the system on which the backups are
+mounted, and B<grep -R> searches that file instead. The option B<--correct-links> prevents this.
+
 A directory lists all names that occur in any backup, including those of deleted files.
 
 The following rules apply:
@@ -238,7 +260,8 @@ Partial backups are included. Backups in progress are ignored.
 
 Listing a directory below F</versions> requires reading that directory in every backup of the
 host. The first access can therefore take several seconds, during which other requests are
-delayed.
+delayed. Limit a recursive search to the directories of interest, as a search of an entire host
+can take very long.
 
 =head1 OPTIONS
 
@@ -291,7 +314,7 @@ group. It has no effect on access with B<no_default_permissions>. See L</ACCESS>
 =item B<-l>, B<--correct-links>
 
 Redirect absolute symlinks to the corresponding path within the same backup. This is useful for
-browsing. By default, or with B<--no-correct-links>, the original target is preserved, which
+browsing and searching. By default, or with B<--no-correct-links>, the original target is preserved, which
 refers to the system on which the backups are mounted.
 
 Do not use this option to restore or compare backups. Restored symlinks would refer to the mount
@@ -563,7 +586,7 @@ use BackupPC::Lib;
 use BackupPC::View;
 use BackupPC::XS qw(:all);
 
-our $VERSION = '0.9.1';
+our $VERSION = '0.9.2';
 
 use constant {
     BLOCK_SIZE    => 4096,          # preferred I/O size reported by stat()

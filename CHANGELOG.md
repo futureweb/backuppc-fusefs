@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2 (2026-12-30)
+
+- Documented how to search all versions of a file with `grep`.
+
 ## 0.9.1 (2026-12-30)
 
 - The default filesystem name, as displayed by `mount` and `df`, is `backuppc-fusefs`.

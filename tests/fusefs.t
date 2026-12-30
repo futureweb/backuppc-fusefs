@@ -259,6 +259,46 @@ subtest 'versions' => sub {
     is(names('/versions/alpha/etc/gone'), date(0), 'deleted file');
 };
 
+# Return the names in a directory below /versions whose contents match, as "grep -l" does. Symlinks
+# are followed. A target outside the mount point is returned as "outside TARGET".
+sub search_versions
+{
+    my($path, $pattern) = @_;
+    my @found;
+
+    foreach my $name ( split(/ /, names($path)) ) {
+        my $file = "$path/$name";
+        while ( S_ISLNK(attributes($file)->{mode} || 0) ) {
+            my $target = target($file);
+            if ( $target =~ m{^/} ) {
+                return "outside $target" if ( $target !~ s{^\Q$Top\E/}{/} );
+                $file = $target;
+            } else {
+                $file =~ s{[^/]*$}{$target};
+                1 while ( $file =~ s{/[^/]+/\.\.(?=/|$)}{} );
+            }
+        }
+        push(@found, $name) if ( contents($file) =~ $pattern );
+    }
+    return join(' ', @found);
+}
+
+subtest 'search all versions' => sub {
+    my $notes = '/versions/alpha/home/notes';
+    is(search_versions($notes, qr/^three/),     date(3), 'one version');
+    is(search_versions($notes, qr/^(?:one|four)/), join(' ', date(1), date(4)), 'several versions');
+    is(search_versions($notes, qr/^none/),      '',      'no version');
+    is(search_versions('/versions/alpha/etc/gone', qr/deleted/), date(0), 'deleted file');
+
+    my $link = '/versions/alpha/etc/link';
+    is(search_versions($link, qr/version/), 'outside /etc/fstab', 'absolute symlink');
+    local @ARGV = ('--correct-links', $Top);
+    parse_command_line();
+    is(search_versions($link, qr/version/), date(0), 'absolute symlink with --correct-links');
+    @ARGV = ('--no-correct-links', $Top);
+    parse_command_line();
+};
+
 subtest 'changes while mounted' => sub {
     SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3], {num => 4});
     sleep(2);

@@ -65,6 +65,7 @@ sudo install -m 755 backuppc-fusefs.pl /usr/local/bin/
 backuppc-fusefs.pl /mnt/backups                          # mount
 ls /mnt/backups/latest/myhost/etc                        # browse the latest backup
 ls -l /mnt/backups/versions/myhost/etc/fstab             # list all versions of a file
+grep -l word /mnt/backups/versions/myhost/etc/fstab/*    # find the versions that contain a word
 cp -a /mnt/backups/latest/myhost/home/user/project /tmp  # restore a directory
 fusermount -u /mnt/backups                               # unmount
 ```
