@@ -504,6 +504,13 @@ BackupPC 4 records the shares of a backup in an F<attrib> file at the top of tha
 file is missing although the backup contains shares, accessing the backup results in an I/O error,
 and the reason is logged. Such a backup is omitted from F</versions>.
 
+=item *
+
+While a backup is running, BackupPC updates the files of the latest completed backup, and records
+their previous state only later. In the meantime, files that have been deleted on the client can be
+missing from the latest completed backup as well. It is complete again when the running backup has
+finished.
+
 =back
 
 =head1 AUTHOR
@@ -548,7 +555,7 @@ use warnings;
 
 use Cwd qw(abs_path);
 use Digest::MD5 qw(md5);
-use Errno qw(EINVAL EIO ENODATA ENOENT EOPNOTSUPP EROFS);
+use Errno qw(EINVAL EIO EMFILE ENODATA ENOENT EOPNOTSUPP EROFS ESTALE);
 use Fcntl qw(:mode);
 use File::Basename qw(basename dirname);
 use Getopt::Long;
@@ -567,6 +574,7 @@ our $VERSION = '0.9.1';
 
 use constant {
     BLOCK_SIZE    => 4096,          # preferred I/O size reported by stat()
+    MAX_ATTEMPTS  => 5,             # maximum number of attempts to load a directory that changes
     VIRTUAL_SIZE  => 1024,          # size reported for directories that have none
     SKIP_CHUNK    => 1 << 20,       # maximum number of bytes to skip in one read
     MAX_LINK_DATA => 65536,         # maximum size of a symlink target or device number
@@ -1082,7 +1090,9 @@ sub load_versions
     # Relative links remain valid if the filesystem is accessed through another path.
     my $all = '../' x (2 + ($path =~ tr{/}{})) . 'all';
 
-    foreach my $backup ( sort { $a->{num} <=> $b->{num} } @{$state->{backups}} ) {
+    # The list is copied, because it can be replaced while the directories are being loaded.
+    my @backups = sort { $a->{num} <=> $b->{num} } @{$state->{backups}};
+    foreach my $backup ( @backups ) {
         next if ( $backup->{type} eq 'active' );
 
         # Skip a backup without a list of shares, so that the other versions remain accessible.
@@ -1209,7 +1219,8 @@ sub is_current
 # Load the directory at $path. The type of the directory is determined by the keys of its entry.
 sub load_directory
 {
-    my($path) = @_;
+    my($path, $attempts) = @_;
+    $attempts ||= 0;
 
     return load_root() if ( $path eq '/' );
     my($entry, $parent, $name) = find_entry($path);
@@ -1218,7 +1229,20 @@ sub load_directory
 
     my $host  = defined($entry->{host}) ? $entry->{host} : $parent->{host};
     my $state = host_state($host);
+
+    # The backups can change at any time during a request. If the parent directory was loaded before
+    # the change, the entry describes the previous state of the backup, and is looked up again.
+    if ( defined($parent->{generation}) && $parent->{generation} != $state->{generation} ) {
+        die("the backups of $host are changing\n") if ( $attempts >= MAX_ATTEMPTS );
+        $parent->{checked} = 0;
+        return load_directory($path, $attempts + 1);
+    }
+
+    # If they change while the directory is being loaded, the generation that was valid at the
+    # beginning ensures that it is not considered to be current.
+    my $generation = $state->{generation};
     my $dir;
+    $state->{view}{dir} = undef;    # BackupPC::View retains the last directory, even if it was incomplete
     if ( defined($entry->{versions}) ) {
         $dir = load_versions($state, $entry->{versions});
     } elsif ( defined($entry->{host}) ) {
@@ -1229,9 +1253,58 @@ sub load_directory
         my $layers = child_layers($parent, $name, $entry);
         $dir = load_layers($state, $parent->{backup}, $layers, $entry->{tree});
     }
+
+    # Files of a backup can be missing if the backups have changed in the meantime.
+    if ( $dir->{backup} && backup_has_changed($state, $generation, $dir->{backup}) ) {
+        die("the backups of $host are changing\n") if ( $attempts >= MAX_ATTEMPTS );
+        return load_directory($path, $attempts + 1);
+    }
+    if ( defined($entry->{versions}) && host_state($host)->{generation} != $generation && !$attempts ) {
+        return load_directory($path, 1);    # once only, as this can take several seconds
+    }
     $dir->{host}       = $host;
-    $dir->{generation} = $state->{generation};
+    $dir->{generation} = $generation;
     return $dir;
+}
+
+# Return true if the contents of a backup, which were read when $generation was valid, are outdated.
+#
+# When a backup starts, BackupPC renames the directory of the latest backup, creates an empty one in
+# its place, and then updates the list of backups. Until then, all directories of the latest backup
+# and of those that are based on it appear to be empty, and a copy would be incomplete. In this
+# case, wait for the new list.
+sub backup_has_changed
+{
+    my($state, $generation, $backup) = @_;
+
+    my $is_new = sub {
+        $state->{checked} = 0;
+        return host_state($state->{host})->{generation} != $generation;
+    };
+    return 1 if ( $is_new->() );
+    return 0 if ( $backup->{version} =~ /^[0-3]\./ );
+
+    # The attributes at the top of the backup that is stored in full are missing after the renaming.
+    my @backups = @{$state->{backups}};
+    my($base) = grep { !$_->{noFill} } @backups[$backup->{index} .. $#backups];
+    return 0 if ( !$base || $base != $backups[-1] );    # only the latest backup is renamed
+    my $pc = $Bpc->TopDir() . "/pc/$state->{host}";
+    if ( !defined($base->{topAttrib}) && opendir(my $dh, "$pc/$base->{num}") ) {
+        ($base->{topAttrib}) = grep { /^attrib(?:_|$)/ } readdir($dh);
+    }
+    return 0 if ( defined($base->{topAttrib}) && -e "$pc/$base->{num}/$base->{topAttrib}" );
+
+    # The new name is a number that is not in the list yet. Otherwise, the attributes are missing
+    # permanently, see load_backup().
+    my $last = max(map { $_->{num} } @backups);
+    opendir(my $dh, $pc) or return 0;
+    return 0 if ( !grep { /^\d+$/ && $_ > $last } readdir($dh) );
+
+    for ( ; ($base->{waited} || 0) < 20 ; $base->{waited}++ ) {
+        select(undef, undef, undef, 0.1);
+        return 1 if ( $is_new->() );
+    }
+    die("backup $base->{num} of $state->{host} is being renamed\n");
 }
 
 # Look up a path. Return its entry, the directory that contains it and its name in that directory,
@@ -1498,7 +1571,9 @@ sub fuse_readdir
 {
     my($path) = @_;
 
-    my $dir     = get_directory($path) or return -ENOENT();
+    # The directory existed when it was opened, so its backup has been deleted since. ENOENT would be
+    # wrong, because readdir(3) treats it as the end of the directory, which would appear to be empty.
+    my $dir     = get_directory($path) or return -ESTALE();
     my $entries = $dir->{entries};
     my $prefix  = $path eq '/' ? '/' : "$path/";
     my @list    = ('.', '..');

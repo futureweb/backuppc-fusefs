@@ -8,7 +8,7 @@
 use strict;
 use warnings;
 
-use Errno qw(EIO ENOENT EROFS);
+use Errno qw(EIO EMFILE ENOENT EROFS ESTALE);
 use Fcntl qw(:mode);
 use FindBin;
 use POSIX qw(strftime);
@@ -272,6 +272,61 @@ subtest 'missing list of shares' => sub {
     is(names('/all/damaged/2'), 'error ' . -EIO(), 'damaged backup');
     is(names('/all/damaged/3'), '',                'empty backup');
     is(names('/versions/damaged/home/notes'), date(0), 'versions in the intact backup');
+};
+
+# BackupPC changes the list of backups while a directory is being loaded.
+subtest 'changes during a request' => sub {
+    no warnings qw(once redefine);
+    my $change = sub {
+        my($function, @backups) = @_;
+        my $original = main->can($function);
+        my $done;
+        return sub {
+            my @result = $original->(@_);
+            if ( !$done++ ) {
+                SampleBackups::backups($Bpc, 'alpha', @backups);
+                sleep(2);
+            }
+            return wantarray ? @result : $result[-1];
+        };
+    };
+
+    # Backup 3 becomes a set of differences from backup 4.
+    my $three = {''  => {'' => {home => SampleBackups::directory()}},
+        home => {'' => {notes => SampleBackups::file("three\n"), new => SampleBackups::file("new\n")}}};
+    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3]);
+    sleep(2);
+    {
+        local *load_backup = $change->('load_backup', @Backups[0 .. 2], {num => 3, noFill => 1}, {num => 4});
+        SampleBackups::store($Bpc, 'alpha', 3, {home => {'' => {new => SampleBackups::file("new\n")}}});
+        names('/all/alpha/3/home');
+    }
+    sleep(2);
+    is(names('/all/alpha/3/home'), 'new notes', 'backup that is no longer stored in full');
+
+    SampleBackups::store($Bpc, 'alpha', 3, $three);
+    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3]);
+    sleep(2);
+    names('/versions/alpha/home');
+    {
+        local *date_name = $change->('date_name', @Backups[0 .. 3], {num => 4});
+        names('/versions/alpha/home/notes');
+    }
+    sleep(2);
+    is(names('/versions/alpha/home/notes'), join(' ', map { date($_) } 1, 3, 4), 'versions of a file');
+
+    # When a backup starts, BackupPC renames the latest one before it updates the list.
+    my $pc = "$Top/pc/alpha";
+    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3]);
+    sleep(2);
+    names('/all/alpha/3');
+    rename("$pc/3", "$pc/9") && mkdir("$pc/3") or die("Can't rename backup 3: $!\n");
+    is(names('/all/alpha/3/home'), 'error ' . -EIO(), 'backup that is being renamed');
+    is(names('/all/alpha/2/home'), 'error ' . -EIO(), 'backup that is based on it');
+    rmdir("$pc/3") && rename("$pc/9", "$pc/3") or die("Can't rename backup 9: $!\n");
+    is(names('/all/alpha/3/home'), 'new notes', 'complete backup');
+    is(names('/all/alpha/2/home'), 'notes',     'complete backup that is based on it');
+    is(names('/all/alpha/8/home'), 'error ' . -ESTALE(), 'deleted backup');
 };
 
 subtest 'errors' => sub {
