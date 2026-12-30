@@ -11,6 +11,7 @@ use File::Temp qw(tempdir);
 
 use lib grep { -d } qw(/usr/share/backuppc/lib /usr/share/BackupPC/lib);
 use BackupPC::Lib;
+use BackupPC::Storage;
 use BackupPC::XS qw(:all);
 
 use constant COMPRESS => 3;
@@ -28,12 +29,31 @@ sub create
 }
 
 # Return a BackupPC::Lib object for a data directory.
+#
+# Some packages, such as that of Debian, ignore the configuration directory passed to new(). The
+# object would then refer to the BackupPC installation of the system, and the tests would modify
+# its pool. The storage object is therefore redirected before it reads the configuration, and the
+# result is verified.
 sub library
 {
     my($top) = @_;
+    my $conf = "$top/conf";
 
     my($install) = map { s{/lib$}{}r } grep { -f "$_/BackupPC/Lib.pm" } @INC;
-    return BackupPC::Lib->new($top, $install, "$top/conf", 1);
+    my $new = BackupPC::Storage->can('new');
+    no warnings 'redefine';
+    local *BackupPC::Storage::new = sub {
+        my($class, $paths) = @_;
+        return $new->($class, {%$paths, TopDir => $top, ConfDir => $conf});
+    };
+    my $bpc = BackupPC::Lib->new($top, $install, $conf, 1) or die("Can't create a BackupPC::Lib object\n");
+    $bpc->{ConfDir} = $conf;
+    $bpc->{storage}->setPaths({TopDir => $top, ConfDir => $conf});
+
+    foreach my $dir ( $bpc->TopDir(), $bpc->ConfDir(), @{$bpc->{storage}}{qw(TopDir ConfDir)}, $bpc->{CPoolDir} ) {
+        die("The tests must not use $dir\n") if ( index("$dir/", "$top/") != 0 );
+    }
+    return $bpc;
 }
 
 # Write a plain text file.
