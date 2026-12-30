@@ -148,6 +148,29 @@ subtest 'mount options' => sub {
     like(mount_options(), qr/(^|,)fsname=test(,|$)/, 'option with a value');
 };
 
+subtest 'access warning' => sub {
+    my $warning = sub {
+        my($mount_point, $options) = @_;
+        local @ARGV = ('-o', $options, $mount_point);
+        parse_command_line();
+        my $text = '';
+        {
+            local *STDERR;
+            open(STDERR, '>', \$text) or die("Can't redirect STDERR: $!\n");
+            check_access();
+        }
+        return $text;
+    };
+    my $all = 'allow_other,no_default_permissions';
+    chmod(oct('750'), $Top) or die("Can't change the permissions of $Top: $!\n");
+    like($warning->('/usr', $all), qr/all users can read all files/, 'accessible mount point');
+    is($warning->("$Top/conf", $all),                      '', 'protected parent directory');
+    is($warning->('/usr', 'allow_other,default_permissions'), '', 'permissions enforced');
+    is($warning->('/usr', 'no_allow_other,no_default_permissions'), '', 'current user only');
+    local @ARGV = ($Top);
+    parse_command_line();
+};
+
 subtest 'negated options' => sub {
     my $link = '/all/alpha/0/etc/link';
     local @ARGV = ('--correct-links', $Top);

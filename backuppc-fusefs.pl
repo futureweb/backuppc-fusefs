@@ -102,7 +102,8 @@
 # CHANGELOG
 #
 #   0.9.1   2026-12-30   The default filesystem name is backuppc-fusefs. Added --no-foreground
-#                        and --no-correct-links. Added tables of all options to the manual.
+#                        and --no-correct-links. Added a warning if all users can read all
+#                        files. Added tables of all options to the manual.
 #   0.9.0   2026-12-29   Initial release.
 #
 #------------------------------------------------------------------------------------------
@@ -280,7 +281,7 @@ program.
 
 Set the permissions of the upper directories, as an octal number. The default is 0755. In
 combination with B<--group> and B<allow_other>, this option restricts access to the members of a
-group. See L</ACCESS>.
+group. It has no effect on access with B<no_default_permissions>. See L</ACCESS>.
 
 =item B<-l>, B<--correct-links>
 
@@ -348,7 +349,9 @@ system that was backed up.
 
 Enforce the permissions of files and directories. With B<no_default_permissions>, every user who
 can access the filesystem can read B<all files in all backups>, including password hashes and
-private keys. Do not combine B<no_default_permissions> with B<allow_other>.
+private keys. The permissions set with B<--mode> are not enforced either. Combine
+B<no_default_permissions> with B<allow_other> only if the mount point is located in a protected
+directory. See L</Access to all files>.
 
 =item B<fsname>=I<name>
 
@@ -386,6 +389,29 @@ B<no_default_permissions>.
 The option B<--group> has no effect on access unless B<--mode> restricts the permissions of other
 users. It is also unrelated to the access of the program itself to the BackupPC data, which
 depends on the user who runs it.
+
+=head2 Access to all files
+
+With B<no_default_permissions>, all files in all backups can be read by everyone who can access
+the filesystem:
+
+  Access                               Options
+  Current user                         -o no_default_permissions
+  Current user and root                -o allow_root,no_default_permissions
+  Current user, root and a group       -o allow_other,no_default_permissions
+
+The last combination B<requires a protected parent directory>, because neither B<--group> nor
+B<--mode> restricts access without permission checks. For example, the following commands give
+access to all files to the members of group backuppc, which include the current user, and to root:
+
+  sudo mkdir -p /mnt/private/backuppc
+  sudo chown -R backuppc:backuppc /mnt/private
+  sudo chmod 750 /mnt/private
+  sudo chmod 770 /mnt/private/backuppc
+  backuppc-fusefs.pl -o allow_other,no_default_permissions /mnt/private/backuppc
+
+The permissions of F</mnt/private> exclude all other users. The program prints a warning if all
+users can reach the mount point.
 
 =head1 EXAMPLES
 
@@ -518,7 +544,7 @@ use Cwd qw(abs_path);
 use Digest::MD5 qw(md5);
 use Errno qw(EINVAL EIO ENODATA ENOENT EOPNOTSUPP EROFS);
 use Fcntl qw(:mode);
-use File::Basename qw(basename);
+use File::Basename qw(basename dirname);
 use Getopt::Long;
 use List::Util qw(max);
 use Pod::Usage qw(pod2usage);
@@ -1669,6 +1695,29 @@ sub mount_options
     return join(',', @options);
 }
 
+# Return true if the permissions of all parent directories of a path allow every user to pass.
+sub reachable_by_all
+{
+    my($path) = @_;
+
+    while ( $path ne '/' ) {
+        $path = dirname($path);
+        my $mode = (stat($path))[2];
+        return 0 if ( !defined($mode) || !($mode & S_IXOTH) );
+    }
+    return 1;
+}
+
+# Print a warning if the mount options allow every user to read all files.
+sub check_access
+{
+    return if ( !$MountOptions{allow_other} || $MountOptions{default_permissions} );
+    return if ( !reachable_by_all($MountPoint) );
+    print STDERR "$Program: warning: all users can read all files in all backups, because"
+      . " allow_other is combined with no_default_permissions\n";
+    return;
+}
+
 my $ReadyPipe;    # signals a successful mount to the original process
 
 # Continue in the background. The original process waits until the filesystem is mounted, and
@@ -1764,6 +1813,7 @@ sub operations
 sub main
 {
     parse_command_line();
+    check_access();
     eval { require Fuse } or die("Can't load the Perl module Fuse: $@");
     $Bpc = BackupPC::Lib->new(undef, undef, "", 1)
       or die("Can't read the BackupPC configuration\n");
