@@ -8,7 +8,7 @@
 use strict;
 use warnings;
 
-use Errno qw(EIO ENOENT EROFS);
+use Errno qw(EIO EMFILE ENOENT EROFS ESTALE);
 use Fcntl qw(:mode);
 use FindBin;
 use POSIX qw(strftime);
@@ -284,8 +284,61 @@ subtest 'errors' => sub {
     my $kernel = SampleBackups::file("kernel\n");
     unlink($Bpc->MD52Path($kernel->{digest}, $kernel->{compress}))
       or die("Can't remove the pool file: $!\n");
-    is(contents('/all/alpha/0/boot/kernel'), 'error ' . -ENOENT(), 'missing pool file');
+    is(contents('/all/alpha/0/boot/kernel'), 'error ' . -EIO(), 'missing pool file');
     is(contents('/all/alpha/0/etc/fstab'), "version 1\n", 'other files remain accessible');
+
+    # Replace pool files by shorter ones, and remove the attributes of a directory.
+    my $gone = SampleBackups::file("deleted later\n");
+    my $file = $Bpc->MD52Path($gone->{digest}, $gone->{compress});
+    my $zio  = BackupPC::XS::FileZIO::open("$file.new", 1, $gone->{compress});
+    $zio->write(\"deleted");
+    $zio->close();
+    rename("$file.new", $file) or die("Can't replace $file: $!\n");
+    is(contents('/all/alpha/0/etc/gone'), -EIO(), 'truncated pool file');
+
+    # Change the last byte of a compressed file, which belongs to its checksum.
+    $file = $Bpc->MD52Path($Linked->{digest}, $Linked->{compress});
+    chmod(oct('644'), $file);
+    open(my $fh, '+<:raw', $file) or die("Can't write $file: $!\n");
+    seek($fh, -1, 2);
+    read($fh, my $byte, 1);
+    seek($fh, -1, 2);
+    print $fh chr(ord($byte) ^ 1);
+    close($fh);
+    is(contents('/all/alpha/0/etc/one'), -EIO(), 'pool file with a wrong checksum');
+
+    my $home = "$Top/pc/alpha/1/" . $Bpc->fileNameEltMangle('home');
+    my $attrib = BackupPC::XS::Attrib::new(SampleBackups::COMPRESS());
+    $attrib->read($home, 'attrib');
+    unlink($Bpc->MD52Path($attrib->digest(), SampleBackups::COMPRESS()))
+      or die("Can't remove the attributes of $home: $!\n");
+    SampleBackups::backups($Bpc, 'alpha', @Backups);    # discard cached directories
+    sleep(2);
+    is(names('/all/alpha/1/home'), 'error ' . -EIO(), 'damaged directory');
+    is(names('/all/alpha/1/home'), 'error ' . -EIO(), 'damaged directory, second request');
+
+    # The pool file with the attributes has the contents of another one.
+    SampleBackups::store($Bpc, 'alpha', 1, {home => {'' => {other => SampleBackups::file("other\n")}}});
+    $attrib->read($home, 'attrib');
+    $file = $Bpc->MD52Path($attrib->digest(), SampleBackups::COMPRESS());
+    unlink($file);
+    $attrib->read("$Top/pc/alpha/3/" . $Bpc->fileNameEltMangle('home'), 'attrib');
+    link($Bpc->MD52Path($attrib->digest(), SampleBackups::COMPRESS()), $file) or die("Can't create $file: $!\n");
+    SampleBackups::backups($Bpc, 'alpha', @Backups);
+    sleep(2);
+    is(names('/all/alpha/1/home'), 'error ' . -EIO(), 'attributes with a wrong checksum');
+    like(names('/versions/alpha/home'), qr/notes/, 'versions in other backups remain accessible');
+
+  SKIP: {
+        skip('root can read all files', 3) if ( $> == 0 );
+        SampleBackups::backups($Bpc, $_, @Backups) foreach ( qw(alpha unfinished) );
+        chmod(0, "$Top/pc/alpha/3/fhome", "$Top/pc/unfinished/backups") == 2
+          or die("Can't change the permissions: $!\n");
+        sleep(2);
+        is(names('/all/alpha/3/home'), 'error ' . -EIO(), 'directory without read permission');
+        is(names('/all/unfinished'), 'error ' . -EIO(), 'list of backups without read permission');
+        like(names('/latest'), qr/alpha/, 'other hosts remain accessible');
+    }
     is(scalar($Fuse{mkdir}->('/x', 0)), -EROFS(), 'modifications rejected');
 };
 

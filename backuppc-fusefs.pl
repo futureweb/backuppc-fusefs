@@ -548,7 +548,7 @@ use warnings;
 
 use Cwd qw(abs_path);
 use Digest::MD5 qw(md5);
-use Errno qw(EINVAL EIO ENODATA ENOENT EOPNOTSUPP EROFS);
+use Errno qw(EINVAL EIO EMFILE ENODATA ENOENT EOPNOTSUPP EROFS ESTALE);
 use Fcntl qw(:mode);
 use File::Basename qw(basename dirname);
 use Getopt::Long;
@@ -572,6 +572,7 @@ use constant {
     MAX_LINK_DATA => 65536,         # maximum size of a symlink target or device number
     MAX_ID        => 0xFFFFFFFE,    # largest valid uid or gid
     MAX_BUCKETS   => 768,           # maximum number of cached inode files
+    RETRY_TIME    => 10,            # seconds until a damaged directory is read again in /versions
 };
 
 #------------------------------------------------------------------------------------------
@@ -652,13 +653,29 @@ sub host_state
 
     # Obtain the signature before reading the file. A change that occurs during the read is then
     # detected by the next check.
-    my $signature = file_signature($Bpc->TopDir() . "/pc/$host/backups");
+    my $list      = $Bpc->TopDir() . "/pc/$host/backups";
+    my $signature = file_signature($list);
     if ( $signature ne $state->{signature} ) {
         my @backups = $Bpc->BackupInfoRead($host);
+
+        # BackupPC renames the old list before the new one. The library waits for the new one only if
+        # it is permitted to write to the lock file.
+        for ( 1 .. 20 ) {
+            last if ( @backups || -e $list || !-e "$list.old" );
+            select(undef, undef, undef, 0.05);
+            $signature = file_signature($list);
+            @backups   = $Bpc->BackupInfoRead($host);
+        }
         $backups[$_]{index} = $_ foreach ( 0 .. $#backups );    # used by stored_files()
         $state->{backups}   = \@backups;
         $state->{view}      = BackupPC::View->new($Bpc, $host, \@backups);
         $state->{signature} = $signature;
+        $state->{error}     = undef;
+        if ( !@backups && !open(my $fh, '<', $list) && $! != ENOENT ) {
+            # The library returns an empty list in this case. Try again on the next check.
+            $state->{error}     = "can't read $list: $!";
+            $state->{signature} = '';
+        }
         $state->{generation}++;
         $state->{view}{generation} = $state->{generation};    # used by inode_attributes()
     }
@@ -818,6 +835,8 @@ sub entry_stat
 #   generation  Generation of the host state from which the directory was loaded
 #   volatile    True if the directory depends on the backups of all hosts. Such directories are
 #               reloaded instead of being checked for changes.
+#   expires     Directory below /versions that could not be read completely: time after which it is
+#               reloaded
 #   checked     Time at which the directory was last verified to be current
 #
 # A share is located at the path given by its name, and can therefore be inside another share.
@@ -840,7 +859,11 @@ sub load_hosts
     my $links = $list eq 'latest' || $list eq 'oldest';
     my %entries;
 
-    foreach my $host ( keys(%{$Bpc->HostInfoRead()}) ) {
+    my $hosts = $Bpc->HostInfoRead();
+    if ( !%$hosts && !open(my $fh, '<', $Bpc->ConfDir() . "/hosts") ) {
+        die("can't read the list of hosts: $!\n");
+    }
+    foreach my $host ( keys(%$hosts) ) {
         if ( $links ) {
             my($oldest, $latest) = oldest_and_latest(host_state($host)) or next;
             my $backup = $list eq 'latest' ? $latest : $oldest;
@@ -858,6 +881,7 @@ sub load_host
 {
     my($state) = @_;
     my %entries;
+    die("$state->{error}\n") if ( $state->{error} );
 
     foreach my $backup ( @{$state->{backups}} ) {
         my($num, $start) = @{$backup}{qw(num startTime)};
@@ -969,7 +993,9 @@ sub load_layers
     return \%dir;
 }
 
-# Return the entries stored for directory $path of a share: name => entry.
+# Return the entries stored for directory $path of a share: name => entry. If they can't be read,
+# throw an exception, which is returned to the application as an I/O error. Otherwise, the
+# directory would appear to be empty, and restoring it would seem to succeed.
 #
 # BackupPC::View supports all types of backups, but its processing of each file dominates the
 # time needed to traverse a directory tree. Backups of BackupPC 4 that are stored in full
@@ -982,7 +1008,7 @@ sub stored_files
 
     if ( $backup->{noFill} || $backup->{version} =~ /^[0-3]\./ ) {
         my $files = $view->dirAttrib($backup->{num}, $share, $path) || {};
-        log_error($_) foreach ( splice(@{$view->{error}}) );
+        check_view($view);
 
         # The hash is copied because BackupPC::View retains a reference to it. Unused keys are
         # removed to reduce memory usage by about one third.
@@ -1001,11 +1027,15 @@ sub stored_files
     # would rename such a file.
     return {} if ( -z "$location/attrib" );
     my $attrib = BackupPC::XS::Attrib::new($backup->{compress});
-    if ( !$attrib->read($location, 'attrib') ) {
-        log_error("can't read the attributes of $location");
-        return {};
+    if ( !$attrib->read($location, 'attrib') || !is_intact($attrib, $backup->{compress}) ) {
+        die("can't read the attributes of $location\n");
     }
     my $entries = $attrib->get() || {};
+
+    # The library treats a directory that it can't open as empty.
+    if ( !%$entries && !opendir(my $handle, $location) && $! != ENOENT ) {
+        die("can't open $location: $!\n");
+    }
     foreach my $name ( keys(%$entries) ) {
         my $entry = $entries->{$name};
         if ( $entry->{type} == BPC_FTYPE_DELETED ) {
@@ -1019,6 +1049,35 @@ sub stored_files
     }
     log_error($_) foreach ( splice(@{$view->{error}}) );    # from inode_attributes()
     return $entries;
+}
+
+# Return true if the attributes that were read from an attrib file are intact. The library does not
+# notice if the file can't be decompressed, and returns an empty directory. The digest of an attrib
+# file is the MD5 checksum of its contents.
+sub is_intact
+{
+    my($attrib, $compress) = @_;
+
+    my $digest = $attrib->digest() // '';
+    return 1 if ( $digest eq '' );    # no attrib file, or one of BackupPC 3
+    my $found = BackupPC::XS::FileDigest::digest($Bpc->MD52Path($digest, $compress), $compress);
+    return defined($found) && $found eq substr($digest, 0, 16);
+}
+
+# Throw an exception if BackupPC::View has reported an error during the last request.
+sub check_view
+{
+    my($view) = @_;
+
+    my @errors = splice(@{$view->{error}});
+    chomp(@errors);
+
+    # An empty attrib file is valid, see stored_files(). The library reports an error if it isn't
+    # permitted to rename the file.
+    @errors = grep { !m{^Can't read attribute file in (.+)$}s || !-z "$1/attrib" } @errors;
+    return if ( !@errors );
+    $view->{dir} = undef;    # otherwise, the next request would return the incomplete result
+    die("$errors[0]\n");
 }
 
 # Return the attributes of a hardlinked file, which are stored by inode number. If there are none
@@ -1049,7 +1108,7 @@ sub inode_attributes
     my $attrib   = $RecentInodes{$bucket} || $OlderInodes{$bucket};
     if ( !$attrib ) {
         $attrib = BackupPC::XS::Attrib::new($backup->{compress});
-        if ( !$attrib->read($location, $file) ) {
+        if ( !$attrib->read($location, $file) || !is_intact($attrib, $backup->{compress}) ) {
             push(@{$view->{error}}, "can't read the attributes in $location/$file");
             return $entry;
         }
@@ -1134,23 +1193,32 @@ sub child_layers
 sub load_versions
 {
     my($state, $path) = @_;
-    my(%entries, @links, $previous);
+    my(%entries, @links, $previous, $incomplete);
+    die("$state->{error}\n") if ( $state->{error} );
 
     # Relative links remain valid if the filesystem is accessed through another path.
     my $all = '../' x (2 + ($path =~ tr{/}{})) . 'all';
 
-    foreach my $backup ( sort { $a->{num} <=> $b->{num} } @{$state->{backups}} ) {
+    # The list is copied, because it can be replaced while the directories are being loaded.
+    my @backups = sort { $a->{num} <=> $b->{num} } @{$state->{backups}};
+    foreach my $backup ( @backups ) {
         next if ( $backup->{type} eq 'active' );
-
-        # Skip a backup without a list of shares, so that the other versions remain accessible.
-        if ( !eval { get_directory("/all/$state->{host}/$backup->{num}") } ) {
-            log_error($@) if ( $@ ne '' );
-            next;
-        }
         my $location = "/$state->{host}/$backup->{num}$path";
-        my($entry) = find_entry("/all$location") or next;
+
+        # A damaged directory in one backup, or a backup without a list of shares, must not hide the
+        # versions in the others.
+        my($entry, $dir);
+        eval {
+            ($entry) = find_entry("/all$location");
+            $dir = get_directory("/all$location") if ( $entry && $entry->{type} == BPC_FTYPE_DIR );
+            1;
+        } or do {
+            log_error("versions of $path in backup $backup->{num} of $state->{host}: $@");
+            $incomplete = 1;
+        };
+        next if ( !$entry );
         if ( $entry->{type} == BPC_FTYPE_DIR ) {
-            my $dir = get_directory("/all$location") or next;
+            next if ( !$dir );
             foreach my $name ( keys(%{$dir->{entries}}) ) {
                 # Backups are processed in chronological order, so the latest time is retained.
                 my $mtime = $dir->{entries}{$name}{mtime};
@@ -1166,7 +1234,9 @@ sub load_versions
         }
     }
     add_entry(\%entries, @$_) foreach ( @links );
-    return {entries => \%entries};
+
+    # Try again after some time, but not on every access, as loading can take several seconds.
+    return {entries => \%entries, expires => $incomplete ? time + RETRY_TIME : undef};
 }
 
 # Return true if two entries, neither of which is a directory, have the same contents.
@@ -1258,7 +1328,7 @@ sub is_current
 {
     my($dir) = @_;
 
-    return 0 if ( $dir->{volatile} );
+    return 0 if ( $dir->{volatile} || ($dir->{expires} && time > $dir->{expires}) );
     my $host = $dir->{host};
     return !defined($host) || host_state($host)->{generation} == $dir->{generation};
 }
@@ -1320,7 +1390,9 @@ sub resolve_hardlink
     for ( my $depth = 0 ; $depth < 10 ; $depth++ ) {
         my $path = read_whole($entry);
         return if ( !defined($path) );
-        $entry = $view->fileAttrib($dir->{backup}{num}, $share, "/$path") or return;
+        $entry = $view->fileAttrib($dir->{backup}{num}, $share, "/$path");
+        check_view($view);
+        return if ( !$entry );
         return $entry if ( $entry->{type} != BPC_FTYPE_HARDLINK );
     }
     log_error("too many levels of hardlinks: $name in backup $dir->{backup}{num} of $dir->{host}");
@@ -1360,8 +1432,9 @@ sub read_whole
 
     my $zio    = open_contents($entry) or return;
     my $length = $zio->read(\$data, MAX_LINK_DATA);
+    my $extra  = $length > 0 ? $zio->read(\my $rest, 1) : 0;    # verifies the checksum
     $zio->close();
-    if ( $length < 0 ) {
+    if ( $length < 0 || $extra < 0 ) {
         log_error("can't read the contents of a symlink, device or hardlink");
         return;
     }
@@ -1375,7 +1448,8 @@ sub device_number
 
     if ( !defined($entry->{rdev}) ) {
         my $data = read_whole($entry);
-        $entry->{rdev} = defined($data) && $data =~ /(\d+),(\d+)/ ? make_dev($1, $2) : 0;
+        die("can't read the device number\n") if ( !defined($data) );
+        $entry->{rdev} = $data =~ /(\d+),(\d+)/ ? make_dev($1, $2) : 0;
     }
     return $entry->{rdev};
 }
@@ -1568,21 +1642,30 @@ sub fuse_readdir
     return (@list, 0);
 }
 
-# Open a file. The file handle is [zio, position], in which zio is undefined for an empty file.
+# Open a file. The file handle is [zio, position, size], in which zio is undefined for an empty
+# file.
 sub fuse_open
 {
     my($path) = @_;
 
     my($entry) = find_entry($path);
     return -ENOENT() if ( !$entry );
-    return (0, [undef, 0]) if ( !$entry->{size} );
+    return (0, [undef, 0, 0]) if ( !$entry->{size} );
     my $zio = open_contents($entry);
-    return -($! + 0 || EIO) if ( !defined($zio) );
-    return (0, [$zio, 0]);
+
+    # The file exists in the backup. With ENOENT, tools such as rsync and tar would assume that it has
+    # been deleted in the meantime, and ignore it.
+    return -($! == ENOENT ? EIO : $! + 0 || EIO) if ( !defined($zio) );
+    return (0, [$zio, 0, $entry->{size}]);
 }
 
 # Read from a file. Compressed files can only be read sequentially. Seeking backwards therefore
 # restarts at the beginning of the file, and seeking forwards discards the intermediate data.
+#
+# The library returns fewer bytes than requested only at the end of the file or before an error. If
+# the end is reached too early, the pool file is damaged. This has to be reported as an error,
+# because the kernel treats a short read as the end of the file, and a copy would silently be
+# incomplete.
 sub fuse_read
 {
     my($path, $size, $offset, $handle) = @_;
@@ -1603,6 +1686,23 @@ sub fuse_read
             return -EIO();
         }
         $handle->[1] += $length;
+        if ( $length < $want && $handle->[1] < $handle->[2] ) {
+            log_error("$path is damaged: the contents end after $handle->[1] of $handle->[2] bytes");
+            return -EIO();
+        }
+
+        # The checksum of a compressed file is verified after the last byte has been read.
+        if ( $length > 0 && $handle->[1] == $handle->[2] ) {
+            my $extra = $zio->read(\my $rest, 1);
+            if ( $extra < 0 ) {
+                log_error("$path is damaged: the checksum is wrong");
+                return -EIO();
+            }
+            if ( $extra > 0 ) {    # longer than recorded: start again for the next read
+                $zio->rewind();
+                $handle->[1] = 0;
+            }
+        }
         return $data if ( $skip == 0 && $length > 0 );
     } while ( $length > 0 );
     return '';    # end of file
