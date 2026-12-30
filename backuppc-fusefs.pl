@@ -571,6 +571,7 @@ use constant {
     SKIP_CHUNK    => 1 << 20,       # maximum number of bytes to skip in one read
     MAX_LINK_DATA => 65536,         # maximum size of a symlink target or device number
     MAX_ID        => 0xFFFFFFFE,    # largest valid uid or gid
+    MAX_BUCKETS   => 768,           # maximum number of cached inode files
 };
 
 #------------------------------------------------------------------------------------------
@@ -659,6 +660,7 @@ sub host_state
         $state->{view}      = BackupPC::View->new($Bpc, $host, \@backups);
         $state->{signature} = $signature;
         $state->{generation}++;
+        $state->{view}{generation} = $state->{generation};    # used by inode_attributes()
     }
     $state->{checked} = $now;
     return $state;
@@ -994,6 +996,10 @@ sub stored_files
 
     my $location = $Bpc->TopDir() . "/pc/$state->{host}/$backup->{num}/";
     $location .= $Bpc->fileNameEltMangle($share) . $Bpc->fileNameMangle($path);
+
+    # Early versions of BackupPC 4 stored an empty directory as an empty attrib file. The library
+    # would rename such a file.
+    return {} if ( -z "$location/attrib" );
     my $attrib = BackupPC::XS::Attrib::new($backup->{compress});
     if ( !$attrib->read($location, 'attrib') ) {
         log_error("can't read the attributes of $location");
@@ -1006,12 +1012,63 @@ sub stored_files
             delete($entries->{$name});
         } elsif ( $entry->{nlinks} ) {
             # The attributes of hardlinked files are stored separately, by inode number.
-            $entry = $entries->{$name} = $view->hardLinkGet($entry, $backup->{index});
+            $entry = $entries->{$name} = inode_attributes($view, $entry, $backup->{index});
             $entry->{compress} = $backup->{compress};
         }
         delete($entry->{name});
     }
+    log_error($_) foreach ( splice(@{$view->{error}}) );    # from inode_attributes()
     return $entries;
+}
+
+# Return the attributes of a hardlinked file, which are stored by inode number. If there are none
+# in this backup, return $entry itself. $index is the position of the backup in the list.
+#
+# This replaces method hardLinkGet() of BackupPC::View, which uses BackupPC::XS::AttribCache. That
+# cache is made for writing: if an extended attribute was stored by an old version of BackupPC::XS,
+# reading it schedules the attributes to be rewritten in the current format. When the cache is
+# full, they are written to the pool, but not added to the reference counts. BackupPC_nightly would
+# therefore delete them, and the contents of the hardlinked files would be lost.
+my %RecentInodes;    # inode file => BackupPC::XS::Attrib object
+my %OlderInodes;
+
+sub inode_attributes
+{
+    my($view, $entry, $index) = @_;
+    my $backup = $view->{backups}[$index];
+    my $inode  = $entry->{inode};
+
+    # Each file contains the attributes of 1024 inodes. The key is the inode number in hexadecimal,
+    # starting with the least significant byte.
+    my $dir    = sprintf('inode/%02x', ($inode >> 17) & 0x7F);
+    my $file   = sprintf('attrib%02x', ($inode >> 10) & 0x7F);
+
+    # The files are cached in the same way as directories, see DIRECTORY CACHE.
+    my $location = $Bpc->TopDir() . "/pc/$view->{host}/$backup->{num}/$dir";
+    my $bucket   = ($view->{generation} || 0) . ":$location/$file";
+    my $attrib   = $RecentInodes{$bucket} || $OlderInodes{$bucket};
+    if ( !$attrib ) {
+        $attrib = BackupPC::XS::Attrib::new($backup->{compress});
+        if ( !$attrib->read($location, $file) ) {
+            push(@{$view->{error}}, "can't read the attributes in $location/$file");
+            return $entry;
+        }
+    }
+    if ( !$RecentInodes{$bucket} ) {
+        if ( keys(%RecentInodes) >= MAX_BUCKETS / 2 ) {
+            %OlderInodes  = %RecentInodes;
+            %RecentInodes = ();
+        }
+        $RecentInodes{$bucket} = $attrib;
+    }
+    (my $key = unpack('H*', pack('Q<', $inode))) =~ s/(?<=..)(?:00)+$//;
+    my $stored = $attrib->get($key) or return $entry;
+    return {%$stored, name => $entry->{name}};
+}
+
+{
+    no warnings 'redefine';
+    *BackupPC::View::hardLinkGet = \&inode_attributes;
 }
 
 # Return the base value for the inode numbers of hardlinked files in a backup. Bit 62 is set, and

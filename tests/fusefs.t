@@ -55,8 +55,8 @@ SampleBackups::store($Bpc, 'alpha', 0, {
             empty   => SampleBackups::file(''),
             link    => SampleBackups::symlink_to('/etc/fstab'),
             tty     => SampleBackups::device('4,300'),
-            one     => {%$Linked},
-            two     => {%$Linked},
+            one     => {%$Linked, digest => ''},    # stored with the inode only
+            two     => {%$Linked, digest => ''},
             'a b%c' => SampleBackups::file("special name\n"),
         },
         '/boot' => {kernel => SampleBackups::file("kernel\n")},
@@ -249,6 +249,12 @@ subtest 'hardlinks' => sub {
     is($one->{inode}, $two->{inode}, 'same inode number');
     isnt($one->{inode}, attributes('/all/alpha/0/etc/fstab')->{inode}, 'different from other files');
     is(contents('/all/alpha/0/etc/two'), "linked\n", 'contents');
+
+    # The cache of the BackupPC libraries can write to the pool.
+    no warnings 'redefine';
+    local *BackupPC::XS::AttribCache::new = sub { die("not read-only\n") };
+    my $view = BackupPC::View->new($Bpc, 'alpha', [$Bpc->BackupInfoRead('alpha')]);
+    is($view->hardLinkGet({name => 'one', inode => 7}, 0)->{size}, 7, 'attributes are read without a cache');
 };
 
 subtest 'versions' => sub {
