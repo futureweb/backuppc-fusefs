@@ -8,8 +8,8 @@ that they can be searched, compared and restored with standard tools such as `ls
 ownership, permissions, modification times, symlinks, extended attributes and ACLs. Every backup
 appears as a complete directory tree, including incremental backups.
 
-**Status:** beta. Please report problems through the issue tracker. The program never writes to
-the BackupPC pool.
+**Status:** beta. Please report problems through the issue tracker. The program never modifies
+the backups.
 
 ## Features
 
@@ -18,6 +18,9 @@ the BackupPC pool.
 - **Direct access to the latest completed backup** of every host through `/latest`.
 - **Fast directory traversal** with `find` and `du`.
 - **Automatic updates:** new hosts and backups appear within seconds, without remounting.
+- **Checksums without reading the files:** `user.backuppc.md5` contains the MD5 checksum of each
+  file, for example to compare a system with its backup.
+- **Access to a copy of the BackupPC data** or the data of another server.
 - **A single Perl script** without configuration files.
 
 ## Mount layout
@@ -50,6 +53,7 @@ MOUNTPOINT
 - BackupPC 4 and its Perl libraries. Backups created by BackupPC 3 are supported.
 - FUSE 2 and the Perl module `Fuse`: package `libfuse-perl` on Debian and Ubuntu, `perl-Fuse` on
   Fedora.
+- A 64-bit version of Perl.
 - Read access to the BackupPC configuration and data, for example as user `backuppc` or as a
   member of its group.
 
@@ -68,6 +72,14 @@ ls -l /mnt/backups/versions/myhost/etc/fstab             # list all versions of 
 grep -l word /mnt/backups/versions/myhost/etc/fstab/*    # find the versions that contain a word
 cp -a /mnt/backups/latest/myhost/home/user/project /tmp  # restore a directory
 fusermount -u /mnt/backups                               # unmount
+```
+
+Further options:
+
+```
+backuppc-fusefs.pl --hosts 'web*,mail' /mnt/backups      # include only some hosts
+backuppc-fusefs.pl --topdir /media/disk/backuppc --config-dir /media/disk/etc /mnt/backups
+getfattr -n user.backuppc.md5 /mnt/backups/latest/myhost/etc/fstab
 ```
 
 By default, only the user who mounts the filesystem can access it. This excludes root. To give

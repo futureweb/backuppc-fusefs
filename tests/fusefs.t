@@ -8,7 +8,8 @@
 use strict;
 use warnings;
 
-use Errno qw(EIO ENOENT EROFS);
+use Digest::MD5 qw(md5_hex);
+use Errno qw(EIO ENODATA ENOENT EROFS);
 use Fcntl qw(:mode);
 use FindBin;
 use POSIX qw(strftime);
@@ -99,6 +100,49 @@ SampleBackups::backups(
 SampleBackups::store($Bpc, 'unfinished', 0, {'' => {'' => {home => SampleBackups::directory()}}});
 SampleBackups::backups($Bpc, 'unfinished', {num => 0, type => 'partial'});
 
+# Host "special": two backups with the same start time, and directories with various defects.
+my $Data = "$Top/pc/special";
+SampleBackups::store($Bpc, 'special', $_, {
+    ''   => {'' => {home => SampleBackups::directory()}},
+    home => {
+        '' => {
+            (map { $_ => SampleBackups::directory() } qw(blank compressed damaged incomplete)),
+            absent => SampleBackups::file('', size => 5),
+            acl    => SampleBackups::file("acl\n",
+                xattr => {'user.gtar.%aacl' => "user::rw-\nuser:any:r--:1234\ngroup::r--\nmask::r--\nother::---"}),
+            linked => SampleBackups::file("$_\n", nlinks => 2, inode => 7),
+        },
+        '/damaged'        => {notes => SampleBackups::file("damaged $_\n")},
+        '/incomplete/sub' => {notes => SampleBackups::file("notes\n")},
+    },
+}) foreach ( 0, 1 );
+SampleBackups::store_inode('special', $_, 7, SampleBackups::file("$_\n", nlinks => 2, inode => 7))
+  foreach ( 0, 1 );
+
+# An empty attrib file of an earlier version of BackupPC, without and with compression
+mkdir("$Data/1/fhome/f$_") or die("Can't create $_: $!\n") foreach ( qw(blank compressed) );
+SampleBackups::write_text("$Data/1/fhome/fblank/attrib", '');
+{
+    my $zio = BackupPC::XS::FileZIO::open("$Data/1/fhome/fcompressed/attrib", 1, SampleBackups::COMPRESS);
+    $zio->write(\'');
+    $zio->close();
+}
+
+# Remove the contents of the attrib file of directory "damaged" in backup 1 from the pool.
+{
+    my($attrib) = glob("$Data/1/fhome/fdamaged/attrib*");
+    my($digest) = $attrib =~ /_([0-9a-f]+)$/ or die("Unexpected format of $attrib\n");
+    unlink($Bpc->MD52Path(pack('H*', $digest), SampleBackups::COMPRESS))
+      or die("Can't remove the attributes from the pool: $!\n");
+}
+my $Start = 1_700_000_000;
+SampleBackups::backups(
+    $Bpc, 'special',
+    {num => 0, type => 'incr', noFill => 1, level => 1, startTime => $Start},
+    {num => 1, startTime => $Start},
+);
+SampleBackups::backups($Bpc, 'hidden', {num => 0});
+
 #------------------------------------------------------------------------------------------
 # Load the program with the sample data
 #------------------------------------------------------------------------------------------
@@ -106,7 +150,9 @@ SampleBackups::backups($Bpc, 'unfinished', {num => 0, type => 'partial'});
 {
     no warnings 'redefine';
     local *BackupPC::Lib::new = sub { return $Bpc };
-    local @ARGV = ('-f', '-m', '750', '-o', 'rw,no_default_permissions', $Top);
+    local @ARGV = (
+        '-f', '-m', '750', '-o', 'rw,no_default_permissions', '--exclude-hosts', 'HID*,none', $Top
+    );
     my $script = "$FindBin::Bin/../backuppc-fusefs.pl";
     do $script;
     die($@) if ( $@ );
@@ -159,6 +205,19 @@ subtest 'mount options' => sub {
     ok($options{'fsname=backuppc-fusefs'}, 'default filesystem name');
     add_mount_options('fsname=test');
     like(mount_options(), qr/(^|,)fsname=test(,|$)/, 'option with a value');
+
+    ok($options{'attr_timeout=300'} && $options{auto_cache}, 'default caching');
+    add_mount_options('no_attr_timeout,no_auto_cache');
+    unlike(mount_options(), qr/(^|,)(attr_timeout|auto_cache)/, 'caching disabled with no_');
+    add_mount_options('attr_timeout=5,auto_cache,kernel_cache');
+    like(mount_options(),   qr/(^|,)attr_timeout=5(,|$)/, 'timeout changed');
+    unlike(mount_options(), qr/(^|,)auto_cache/,          'auto_cache replaced by kernel_cache');
+    add_mount_options('no_kernel_cache,auto_cache');
+
+    local @ARGV = ('-o', 'allow_root,allow_other', $Top);
+    ok(!eval { parse_command_line(); 1 }, 'allow_root and allow_other rejected');
+    like($@, qr/cannot be combined/, 'reason');
+    add_mount_options('no_allow_root,no_allow_other');
 };
 
 subtest 'access warning' => sub {
@@ -196,16 +255,17 @@ subtest 'negated options' => sub {
 
 subtest 'layout' => sub {
     is(names('/'),    'all latest oldest versions', 'top level');
-    is(names('/all'), 'alpha damaged empty unfinished', 'hosts');
+    is(names('/all'), 'alpha damaged empty special unfinished', 'hosts without the excluded host');
     my @names = (0 .. 4, 'latest', 'oldest', map { date($_) } 0 .. 4);
     is(names('/all/alpha'), join(' ', sort(@names)), 'backups');
     is(names('/all/empty'), '', 'host without backups');
     is(attributes('/all')->{mode}, S_IFDIR | oct('750'), 'option --mode');
     is(attributes('/all/none')->{error}, -ENOENT(), 'unknown host');
+    is(attributes('/all/hidden/0')->{error}, -ENOENT(), 'excluded host');
 };
 
 subtest 'latest and oldest' => sub {
-    is(names('/latest'), 'alpha damaged',          'only hosts with a completed backup');
+    is(names('/latest'), 'alpha damaged special',  'only hosts with a completed backup');
     is(target('/latest/alpha'), '../all/alpha/3', 'partial backup skipped');
     is(target('/oldest/alpha'), '../all/alpha/0', 'oldest');
     is(target('/all/alpha/latest'), '3', 'latest in the host directory');
@@ -237,6 +297,10 @@ subtest 'files' => sub {
     is(contents("$etc/fstab"),       "version 1\n", 'contents');
     is(contents("$etc/fstab", 1, 8), '1',           'read at an offset');
     is(contents("$etc/empty"),       '',            'empty file');
+    my(undef, $handle) = $Fuse{open}->("$etc/fstab", 0, {});
+    is($Fuse{read}->("$etc/fstab", 9, 0, $handle), 'version 1', 'sequential read');
+    is($Fuse{read}->("$etc/fstab", 4, 3, $handle), 'sion',      'backward seek');
+    $Fuse{release}->("$etc/fstab", 0, $handle);
     is(contents("$etc/a b%c"), "special name\n",    'special characters in a name');
     is(target("$etc/link"),    '/etc/fstab',        'symlink');
     is(attributes("$etc/tty")->{rdev}, (4 << 8) | 0x2C | (0x100 << 12), 'device number');
@@ -249,10 +313,12 @@ subtest 'hardlinks' => sub {
     is($one->{inode}, $two->{inode}, 'same inode number');
     isnt($one->{inode}, attributes('/all/alpha/0/etc/fstab')->{inode}, 'different from other files');
     is(contents('/all/alpha/0/etc/two'), "linked\n", 'contents');
+    my($old, $new) = map { attributes("/all/special/$_/home/linked") } 0, 1;
+    isnt($old->{inode}, $new->{inode}, 'different backups with the same stored inode number');
 };
 
 subtest 'versions' => sub {
-    is(names('/versions'), 'alpha damaged empty unfinished', 'hosts');
+    is(names('/versions'), 'alpha damaged empty special unfinished', 'hosts');
     is(names('/versions/alpha'),         'boot etc home',          'names of all backups');
     is(names('/versions/alpha/home/notes'), join(' ', map { date($_) } 1, 3, 4), 'changes only');
     is(target('/versions/alpha/home/notes/' . date(3)), '../../../../all/alpha/3/home/notes', 'target');
@@ -321,6 +387,90 @@ subtest 'errors' => sub {
     is(contents('/all/alpha/0/boot/kernel'), 'error ' . -ENOENT(), 'missing pool file');
     is(contents('/all/alpha/0/etc/fstab'), "version 1\n", 'other files remain accessible');
     is(scalar($Fuse{mkdir}->('/x', 0)), -EROFS(), 'modifications rejected');
+};
+
+subtest 'backups with the same start time' => sub {
+    my $date = strftime('%Y-%m-%dT%H:%M:%S', localtime($Start));
+    is(names('/all/special'), join(' ', sort(0, 1, 'latest', 'oldest', $date, "${date}_")), 'names');
+    is(target("/all/special/$date"),    '0', 'first');
+    is(target("/all/special/${date}_"), '1', 'second');
+    is(target("/versions/special/home/linked/${date}_"), '../../../../all/special/1/home/linked',
+        'same name in /versions');
+};
+
+subtest 'damaged directories and files' => sub {
+    my $home = '/all/special/1/home';
+    foreach my $attempt ( 1, 2 ) {
+        is(names("$home/damaged"), 'error ' . -EIO(), "unreadable list of files, attempt $attempt");
+        is(names('/all/special/0/home/damaged'), 'error ' . -EIO(),
+            "incremental backup based on it, attempt $attempt");
+    }
+    is(names('/versions/special/home/damaged'), '', 'versions remain accessible');
+    is(names("$home/incomplete"),     '',      'missing list of files');
+    is(names("$home/incomplete/sub"), 'error ' . -ENOENT(), 'directory below it');
+    is(contents("$home/absent"), 'error ' . -EIO(), 'file without stored contents');
+    is(contents('/all/special/0/home/absent'), 'error ' . -EIO(), 'the same in an incremental backup');
+};
+
+subtest 'backups are not modified' => sub {
+    foreach my $name ( qw(blank compressed) ) {
+        is(names("/all/special/$_/home/$name"), '', "empty attrib file, $name, backup $_") foreach ( 0, 1 );
+        ok(-f "$Data/1/fhome/f$name/attrib",    'attrib file retained');
+        ok(!-e "$Data/1/fhome/f$name/attrib_0", 'no new file');
+    }
+};
+
+subtest 'extended attributes' => sub {
+    my $md5 = sub { return scalar($Fuse{getxattr}->($_[0], 'user.backuppc.md5')) };
+    is($md5->('/all/alpha/0/etc/fstab'),       md5_hex("version 1\n"), 'checksum');
+    is($md5->('/all/alpha/2/home/notes'),      md5_hex("one\n"),       'incremental backup');
+    is($md5->('/all/alpha/0/etc/empty'),       md5_hex(''),            'empty file');
+    is($md5->('/all/special/1/home/absent'),   -ENODATA(),             'unknown checksum');
+    is($md5->('/all/alpha/0/etc'),             -ENODATA(),             'directory');
+    is($md5->('/latest/alpha'),                -ENODATA(),             'virtual symlink');
+    is_deeply([$Fuse{listxattr}->('/all/alpha/0/etc/fstab')], [0], 'not listed');
+
+    my $acl = $Fuse{getxattr}->('/all/special/1/home/acl', 'system.posix_acl_access');
+    is_deeply(
+        [unpack('V (vvV)*', $acl)],
+        [2, 1, 6, 0xFFFFFFFF, 2, 4, 1234, 4, 4, 0xFFFFFFFF, 16, 4, 0xFFFFFFFF, 32, 0, 0xFFFFFFFF],
+        'ACL of a tar backup with a numeric ID',
+    );
+};
+
+subtest 'repeated messages' => sub {
+    my $text = '';
+    local *STDERR;
+    open(STDERR, '>', \$text) or die("Can't redirect STDERR: $!\n");
+    log_error($_) foreach ( 'first', 'second', 'first' );
+    is($text =~ s/first//g, 1, 'logged once');
+};
+
+subtest 'selection of hosts' => sub {
+    local @ARGV = ('--hosts', 'Alp*,hidden', '--hosts', 'empt?', $Top);
+    parse_command_line();
+    is(join(' ', grep { is_selected($_) } qw(al alp alpha beta empt empty hidden)), 'alp alpha empty',
+        'wildcards, and exclusion of an included host');
+};
+
+subtest 'location of the data' => sub {
+    # The configuration refers to a location that differs from the specified one.
+    my $copy = SampleBackups::create();
+    SampleBackups::write_text("$copy/conf/config.pl",
+        "\$Conf{Language} = 'en';\n\$Conf{TopDir} = '/nonexistent';\n1;\n");
+    local @ARGV = ('--topdir', $copy, '--config-dir', "$copy/conf", $Top);
+    parse_command_line();
+    my $bpc = open_backuppc();
+    is($bpc->TopDir(),  $copy,        '--topdir');
+    is($bpc->ConfDir(), "$copy/conf", '--config-dir');
+    like($bpc->MD52Path('0' x 16, 3), qr{^\Q$copy\E/cpool/}, 'pool');
+    is(join(' ', sort(keys(%{$bpc->HostInfoRead()}))), 'alpha damaged empty hidden special unfinished', 'hosts');
+    rmdir("$copy/pc") or die("Can't remove $copy/pc: $!\n");
+    ok(!eval { open_backuppc(); 1 }, 'directory without backups rejected');
+    @ARGV = ('--topdir', "$copy/none", $Top);
+    local *STDERR;
+    open(STDERR, '>', \my $text) or die("Can't redirect STDERR: $!\n");
+    ok(!GetOptions('topdir=s' => directory_option(\my $unused)), 'missing directory rejected');
 };
 
 done_testing();

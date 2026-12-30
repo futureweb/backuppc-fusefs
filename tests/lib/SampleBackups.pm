@@ -15,7 +15,7 @@ use BackupPC::XS qw(:all);
 
 use constant COMPRESS => 3;
 
-my @HOSTS = qw(alpha damaged empty unfinished);
+my @HOSTS = qw(alpha damaged empty hidden special unfinished);
 
 # Create the data directory. Return its path.
 sub create
@@ -24,6 +24,9 @@ sub create
     make_path(map { "$top/$_" } qw(conf log pc pool cpool));
     write_text("$top/conf/config.pl", "\$Conf{Language} = 'en';\n\$Conf{PoolV3Enabled} = 0;\n1;\n");
     write_text("$top/conf/hosts", join("\n", 'host dhcp user moreUsers', map { "$_ 0 test" } @HOSTS) . "\n");
+
+    # Write attrib files in the format of current versions of BackupPC, with the digest in the name.
+    BackupPC::XS::Attrib::backwardCompat(0, 1);
     return $top;
 }
 
