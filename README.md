@@ -17,7 +17,7 @@ the BackupPC pool.
   have since been deleted.
 - **Direct access to the latest completed backup** of every host through `/latest`.
 - **Fast directory traversal** with `find` and `du`.
-- **Automatic updates:** new hosts and backups appear without remounting.
+- **Automatic updates:** new hosts and backups appear within seconds, without remounting.
 - **A single Perl script** without configuration files.
 
 ## Mount layout
@@ -98,6 +98,9 @@ Elapsed time in seconds for a directory tree of 161,434 files and directories:
 | `find -printf %s`, first run | 13.7 | 6.1 |
 | `find -printf %s`, second run | 19.4 | 3.3 |
 | `du` | 14.2 | 5.9 |
+
+New hosts and backups appear within seconds, without remounting. In `backuppcfs.pl`, they can take
+up to 22 and 11 hours, respectively.
 
 The comments at the top of the script list all differences.
 

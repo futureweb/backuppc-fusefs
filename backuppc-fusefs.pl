@@ -42,6 +42,8 @@
 #
 #   - File history: /versions lists every distinct version of each file, including files that
 #     have since been deleted.
+#   - New hosts and backups appear within seconds, without remounting. In backuppcfs.pl, they
+#     can take up to 22 and 11 hours, respectively.
 #   - Direct access to the latest and oldest completed backup of every host through /latest and
 #     /oldest. Partial backups and backups in progress are skipped.
 #   - ISO 8601 names for backups, without spaces (2026-12-29T12:00:00).
@@ -51,8 +53,8 @@
 #
 # Reliability
 #
-#   - Changes to the list of backups are detected while the filesystem is mounted. Existing
-#     backups remain complete when a new backup is added.
+#   - Existing backups remain complete when BackupPC adds or removes a backup while the
+#     filesystem is mounted.
 #   - An internal error is confined to the operation in which it occurs.
 #   - The filesystem is unmounted when the program is terminated by a signal.
 #   - Mount failures are reported to the caller, and run-time errors are logged to syslog.
@@ -185,8 +187,10 @@ missing from them. They remain accessible by number and date. A host without a c
 does not have these symlinks.
 
 The modification time of a host directory is the time of its latest completed backup, and that of
-a backup directory is the time at which the backup started. New hosts and backups appear without
-remounting.
+a backup directory is the time at which the backup started.
+
+The filesystem can remain mounted while BackupPC is running. New hosts and backups appear within
+seconds, without remounting, and the symlinks to the latest and oldest backup are updated.
 
 =head1 FILE VERSIONS
 
