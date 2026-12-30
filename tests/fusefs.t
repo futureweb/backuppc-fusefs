@@ -8,7 +8,7 @@
 use strict;
 use warnings;
 
-use Errno qw(ENOENT EROFS);
+use Errno qw(EIO ENOENT EROFS);
 use Fcntl qw(:mode);
 use FindBin;
 use POSIX qw(strftime);
@@ -83,6 +83,19 @@ my @Backups = (
     {num => 3}, {num => 4, type => 'partial'},
 );
 SampleBackups::backups($Bpc, 'alpha', @Backups);
+
+# Host "damaged": the list of shares is missing from backups 1 and 2. Backup 3 is empty.
+SampleBackups::store($Bpc, 'damaged', $_, {
+    ''   => {'' => {home => SampleBackups::directory()}},
+    home => {'' => {notes => SampleBackups::file("notes $_\n")}},
+}) foreach ( 0, 2 );
+unlink(glob("$Top/pc/damaged/2/attrib*")) or die("Can't remove the list of shares: $!\n");
+mkdir("$Top/pc/damaged/$_") or die("Can't create backup $_: $!\n") foreach ( 1, 3 );
+SampleBackups::backups(
+    $Bpc, 'damaged',
+    {num => 0}, {num => 1, type => 'incr', noFill => 1, level => 1}, {num => 2}, {num => 3},
+);
+
 SampleBackups::store($Bpc, 'unfinished', 0, {'' => {'' => {home => SampleBackups::directory()}}});
 SampleBackups::backups($Bpc, 'unfinished', {num => 0, type => 'partial'});
 
@@ -183,7 +196,7 @@ subtest 'negated options' => sub {
 
 subtest 'layout' => sub {
     is(names('/'),    'all latest oldest versions', 'top level');
-    is(names('/all'), 'alpha empty unfinished',     'hosts');
+    is(names('/all'), 'alpha damaged empty unfinished', 'hosts');
     my @names = (0 .. 4, 'latest', 'oldest', map { date($_) } 0 .. 4);
     is(names('/all/alpha'), join(' ', sort(@names)), 'backups');
     is(names('/all/empty'), '', 'host without backups');
@@ -192,7 +205,7 @@ subtest 'layout' => sub {
 };
 
 subtest 'latest and oldest' => sub {
-    is(names('/latest'),       'alpha',          'only hosts with a completed backup');
+    is(names('/latest'), 'alpha damaged',          'only hosts with a completed backup');
     is(target('/latest/alpha'), '../all/alpha/3', 'partial backup skipped');
     is(target('/oldest/alpha'), '../all/alpha/0', 'oldest');
     is(target('/all/alpha/latest'), '3', 'latest in the host directory');
@@ -239,7 +252,7 @@ subtest 'hardlinks' => sub {
 };
 
 subtest 'versions' => sub {
-    is(names('/versions'),               'alpha empty unfinished', 'hosts');
+    is(names('/versions'), 'alpha damaged empty unfinished', 'hosts');
     is(names('/versions/alpha'),         'boot etc home',          'names of all backups');
     is(names('/versions/alpha/home/notes'), join(' ', map { date($_) } 1, 3, 4), 'changes only');
     is(target('/versions/alpha/home/notes/' . date(3)), '../../../../all/alpha/3/home/notes', 'target');
@@ -251,6 +264,14 @@ subtest 'changes while mounted' => sub {
     sleep(2);
     is(target('/latest/alpha'), '../all/alpha/4', 'completed backup becomes the latest');
     is(contents('/all/alpha/4/home/notes'), "four\n", 'contents of the new backup');
+};
+
+subtest 'missing list of shares' => sub {
+    is(names('/all/damaged/0'), 'home',            'intact backup');
+    is(names('/all/damaged/1'), 'error ' . -EIO(), 'incremental backup based on a damaged backup');
+    is(names('/all/damaged/2'), 'error ' . -EIO(), 'damaged backup');
+    is(names('/all/damaged/3'), '',                'empty backup');
+    is(names('/versions/damaged/home/notes'), date(0), 'versions in the intact backup');
 };
 
 subtest 'errors' => sub {

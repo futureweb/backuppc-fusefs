@@ -105,7 +105,8 @@
 #
 #   0.9.1   2026-12-30   The default filesystem name is backuppc-fusefs. Added --no-foreground
 #                        and --no-correct-links. Added a warning if all users can read all
-#                        files. Added tables of all options to the manual.
+#                        files. Added tables of all options to the manual. A backup whose list
+#                        of shares is missing results in an error instead of appearing empty.
 #   0.9.0   2026-12-29   Initial release.
 #
 #------------------------------------------------------------------------------------------
@@ -500,7 +501,8 @@ Free space is reported as zero.
 =item *
 
 BackupPC 4 records the shares of a backup in an F<attrib> file at the top of that backup. If this
-file is missing, the backup appears to be empty.
+file is missing although the backup contains shares, accessing the backup results in an I/O error,
+and the reason is logged. Such a backup is omitted from F</versions>.
 
 =back
 
@@ -901,6 +903,9 @@ sub load_backup
       $backup->{version} =~ /^[0-3]\./
       ? $state->{view}->shareList($backup->{num})
       : keys(%{stored_files($state, $backup, '', '')});
+    if ( !@shares && $backup->{type} ne 'active' && has_share_directories($state, $backup) ) {
+        die("the list of shares is missing from backup $backup->{num} of $state->{host}\n");
+    }
 
     foreach my $share ( @shares ) {
         my $node = $tree;
@@ -912,6 +917,22 @@ sub load_backup
     }
     my @layers = defined($tree->{share}) ? ([$tree->{share}, '']) : ();
     return load_layers($state, $backup, \@layers, $tree);
+}
+
+# Return true if a backup contains share directories on disk. A backup that is stored as a set of
+# differences also depends on the later backups up to the next one that is stored in full.
+sub has_share_directories
+{
+    my($state, $backup) = @_;
+
+    foreach my $source ( sort { $a->{num} <=> $b->{num} } @{$state->{backups}} ) {
+        next if ( $source->{num} < $backup->{num} );
+        if ( opendir(my $dh, $Bpc->TopDir() . "/pc/$state->{host}/$source->{num}") ) {
+            return 1 if ( grep { /^f/ } readdir($dh) );    # names of shares start with "f"
+        }
+        last if ( !$source->{noFill} );
+    }
+    return 0;
 }
 
 # Load a directory in a backup, by merging its layers and adding the shares directly below it.
@@ -1063,6 +1084,12 @@ sub load_versions
 
     foreach my $backup ( sort { $a->{num} <=> $b->{num} } @{$state->{backups}} ) {
         next if ( $backup->{type} eq 'active' );
+
+        # Skip a backup without a list of shares, so that the other versions remain accessible.
+        if ( !eval { get_directory("/all/$state->{host}/$backup->{num}") } ) {
+            log_error($@) if ( $@ ne '' );
+            next;
+        }
         my $location = "/$state->{host}/$backup->{num}$path";
         my($entry) = find_entry("/all$location") or next;
         if ( $entry->{type} == BPC_FTYPE_DIR ) {
