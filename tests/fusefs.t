@@ -157,6 +157,8 @@ subtest 'mount options' => sub {
     ok($options{ro} && !$options{rw}, 'always read-only');
     ok(!$options{default_permissions}, 'default option disabled with no_');
     ok($options{'fsname=backuppc-fusefs'}, 'default filesystem name');
+    ok($options{auto_cache} && $options{'ac_attr_timeout=0'} && !$options{kernel_cache},
+        'cached contents are verified when a file is opened');
     add_mount_options('fsname=test');
     like(mount_options(), qr/(^|,)fsname=test(,|$)/, 'option with a value');
 };
