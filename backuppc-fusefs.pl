@@ -1642,6 +1642,14 @@ sub fuse_readdir
     return (@list, 0);
 }
 
+# The number of open files is limited, so that some file descriptors remain for reading directories.
+# The library treats a directory that it can't open as empty.
+my $OpenFiles    = 0;
+my $MaxOpenFiles = do {
+    my $limit = POSIX::sysconf(POSIX::_SC_OPEN_MAX()) || 1024;
+    $limit - ($limit < 256 ? int($limit / 4) : 64);
+};
+
 # Open a file. The file handle is [zio, position, size], in which zio is undefined for an empty
 # file.
 sub fuse_open
@@ -1651,11 +1659,13 @@ sub fuse_open
     my($entry) = find_entry($path);
     return -ENOENT() if ( !$entry );
     return (0, [undef, 0, 0]) if ( !$entry->{size} );
+    return -EMFILE() if ( $OpenFiles >= $MaxOpenFiles );
     my $zio = open_contents($entry);
 
     # The file exists in the backup. With ENOENT, tools such as rsync and tar would assume that it has
     # been deleted in the meantime, and ignore it.
     return -($! == ENOENT ? EIO : $! + 0 || EIO) if ( !defined($zio) );
+    $OpenFiles++;
     return (0, [$zio, 0, $entry->{size}]);
 }
 
@@ -1713,7 +1723,10 @@ sub fuse_release
 {
     my($path, $flags, $handle) = @_;
 
-    $handle->[0]->close() if ( $handle && defined($handle->[0]) );
+    if ( $handle && defined($handle->[0]) ) {
+        $handle->[0]->close();
+        $OpenFiles--;
+    }
     return 0;
 }
 

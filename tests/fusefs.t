@@ -243,6 +243,21 @@ subtest 'files' => sub {
     is(attributes("$etc/none")->{error}, -ENOENT(), 'missing file');
 };
 
+subtest 'open files' => sub {
+    # The usual limit is 1024 file descriptors.
+    my $limited = POSIX::sysconf(POSIX::_SC_OPEN_MAX()) <= 2000;
+    my @handles;
+    my $status = 0;
+    while ( !$status && @handles < 2000 ) {
+        ($status, my $handle) = $Fuse{open}->('/all/alpha/0/etc/fstab', 0, {});
+        push(@handles, $handle) if ( !$status );
+    }
+    is($status, $limited ? -EMFILE() : 0, 'number of open files is limited');
+    ok(opendir(my $dh, $Top), 'file descriptors remain for directories');
+    $Fuse{release}->('/all/alpha/0/etc/fstab', 0, $_) foreach ( @handles );
+    is(contents('/all/alpha/0/etc/fstab'), "version 1\n", 'files can be opened again');
+};
+
 subtest 'hardlinks' => sub {
     my($one, $two) = map { attributes("/all/alpha/0/etc/$_") } qw(one two);
     is($one->{nlink}, 2,             'link count');
