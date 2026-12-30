@@ -46,7 +46,10 @@ my %Dir   = (etc => SampleBackups::directory(), boot => SampleBackups::directory
 my $Linked = SampleBackups::file("linked\n", nlinks => 2, inode => 7);
 
 SampleBackups::store($Bpc, 'alpha', 0, {
-    ''  => {'' => {'/' => SampleBackups::directory(), '/boot/firmware' => SampleBackups::directory()}},
+    ''  => {'' => {
+        '/' => SampleBackups::directory(),
+        '/boot/firmware' => SampleBackups::directory(mode => oct('700'), uid => 0, gid => 5, mtime => 1_500_000_000),
+    }},
     '/' => {
         ''      => {%Dir},
         '/etc'  => {
@@ -59,7 +62,7 @@ SampleBackups::store($Bpc, 'alpha', 0, {
             two     => {%$Linked},
             'a b%c' => SampleBackups::file("special name\n"),
         },
-        '/boot' => {kernel => SampleBackups::file("kernel\n")},
+        '/boot' => {kernel => SampleBackups::file("kernel\n"), firmware => SampleBackups::directory()},
     },
     '/boot/firmware' => {'' => {config => SampleBackups::file("firmware\n")}},
 });
@@ -218,6 +221,10 @@ subtest 'shares' => sub {
       foreach ( [0, 'boot etc'], [1, 'home'], [2, 'home'], [3, 'home'], [0, 'boot etc'] );
     is(names('/all/alpha/0/boot'), 'firmware kernel', 'share inside another share');
     is(contents('/all/alpha/0/boot/firmware/config'), "firmware\n", 'file in the inner share');
+    my $firmware = attributes('/all/alpha/0/boot/firmware');
+    is($firmware->{mode},  S_IFDIR | oct('700'), 'permissions of a share');
+    is($firmware->{uid},   0,                    'owner of a share');
+    is($firmware->{mtime}, 1_500_000_000,        'modification time of a share');
 };
 
 subtest 'incremental backup' => sub {
@@ -257,6 +264,21 @@ subtest 'versions' => sub {
     is(names('/versions/alpha/home/notes'), join(' ', map { date($_) } 1, 3, 4), 'changes only');
     is(target('/versions/alpha/home/notes/' . date(3)), '../../../../all/alpha/3/home/notes', 'target');
     is(names('/versions/alpha/etc/gone'), date(0), 'deleted file');
+    is(attributes('/versions/alpha/boot/firmware')->{mode}, S_IFDIR | oct('700'), 'private directory');
+
+    my $known = {mode => oct('755'), uid => 1, gid => 1};
+    restrict_access($known, SampleBackups::directory(mode => oct('750'), uid => 1, gid => 1));
+    is($known->{mode}, oct('750'), 'permissions of the first backup');
+    restrict_access($known, SampleBackups::directory(uid => 1, gid => 2));
+    is($known->{mode}, oct('700'), 'other group in the second backup');
+    is($known->{gid},  2,          'group of the latest backup');
+    restrict_access($known, SampleBackups::directory(uid => 2, gid => 2));
+    is($known->{mode}, 0, 'other owner in the third backup');
+
+    my $acl = {'user.rsync.%aacl' => pack('V*', 0x80, 0, 5, 0x80, 2001, 0x80000005)};
+    $known = {};
+    restrict_access($known, SampleBackups::directory(mode => oct('750'), xattr => $acl));
+    is($known->{mode}, oct('700'), 'directory with an ACL');
 };
 
 subtest 'changes while mounted' => sub {

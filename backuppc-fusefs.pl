@@ -258,7 +258,8 @@ delayed.
 
 The upper directories are those that are not part of a backup: the mount point, F</all>,
 F</latest>, F</oldest>, F</versions> and the host directories. All access to the backups passes
-through them. Files in a backup always retain their original owner, group and permissions.
+through them. Files in a backup always retain their original owner, group and permissions. A
+directory below F</versions> is accessible to those who can access it in every backup.
 
 =over 4
 
@@ -348,7 +349,9 @@ C<user_allow_other> in F</etc/fuse.conf>.
 
 Allow all users of the system, including root, to access the filesystem. File permissions still
 apply. They are based on numeric user and group IDs, which can belong to different users on the
-system that was backed up.
+system that was backed up. The kernel does not enforce the ACLs of the backups. The group
+permissions of a file with an ACL are its mask, so that the group of the file can have more access
+than on the original system.
 
 =item B<default_permissions>
 
@@ -682,6 +685,7 @@ sub host_state
 #   layers      Directory in a backup: the sources of its contents, see DIRECTORY LOADING
 #   tree        Directory in a backup: the tree of shares located below it
 #   versions    Directory below /versions/HOST: the corresponding path within a backup
+#   restricted  Directory below /versions/HOST: true if it has the permissions of the backups
 #   rdev        Device file: the cached device number
 #   acls        Cached ACLs in kernel format
 #------------------------------------------------------------------------------------------
@@ -890,7 +894,8 @@ sub date_name
 }
 
 # Load the top directory of a backup. The shares are arranged in a tree with nodes of the form
-# { share => name of the share at this location, if any, below => { name => node } }.
+# { share => name of the share at this location, if any, entry => its stored attributes,
+# below => { name => node } }.
 sub load_backup
 {
     my($state, $backup) = @_;
@@ -899,10 +904,9 @@ sub load_backup
     # BackupPC 4 stores the shares as entries of a directory at the top of the backup. Method
     # shareList() of BackupPC::View is not used for these backups, because it can return the
     # shares of the backup for which it was previously called.
-    my @shares =
-      $backup->{version} =~ /^[0-3]\./
-      ? $state->{view}->shareList($backup->{num})
-      : keys(%{stored_files($state, $backup, '', '')});
+    my $isV3   = $backup->{version} =~ /^[0-3]\./;
+    my $stored = $isV3 ? {} : stored_files($state, $backup, '', '');
+    my @shares = $isV3 ? $state->{view}->shareList($backup->{num}) : keys(%$stored);
     if ( !@shares && $backup->{type} ne 'active' && has_share_directories($state, $backup) ) {
         die("the list of shares is missing from backup $backup->{num} of $state->{host}\n");
     }
@@ -914,6 +918,7 @@ sub load_backup
             $node = $node->{below}{$name} ||= {below => {}};
         }
         $node->{share} = $share;
+        $node->{entry} = $stored->{$share};
     }
     my @layers = defined($tree->{share}) ? ([$tree->{share}, '']) : ();
     return load_layers($state, $backup, \@layers, $tree);
@@ -961,6 +966,17 @@ sub load_layers
         my $node  = $below->{$name};
         my @share = defined($node->{share}) ? ([$node->{share}, '']) : ();
         my $new   = virtual_dir($backup->{startTime}, layers => \@share, tree => $node);
+
+        # The top directory of a share has its own attributes, which also replace those of the
+        # directory in an outer share. Without them, a private directory would be accessible to
+        # other users.
+        my $stored = $node->{entry};
+        if ( $stored && $stored->{type} == BPC_FTYPE_DIR ) {
+            my $outer = $entries{$name};
+            my %own   = (xattr => undef, acls => undef, %$stored);
+            %$new   = (%$new,   %own);
+            %$outer = (%$outer, %own) if ( $outer && $outer->{type} == BPC_FTYPE_DIR );
+        }
         add_entry(\%entries, $name, $new);
     }
     $dir{entries} = \%entries;
@@ -1096,12 +1112,10 @@ sub load_versions
             my $dir = get_directory("/all$location") or next;
             foreach my $name ( keys(%{$dir->{entries}}) ) {
                 # Backups are processed in chronological order, so the latest time is retained.
-                my $mtime = $dir->{entries}{$name}{mtime};
-                if ( $entries{$name} ) {
-                    $entries{$name}{mtime} = $mtime;
-                } else {
-                    $entries{$name} = virtual_dir($mtime, versions => "$path/$name");
-                }
+                my $found = $dir->{entries}{$name};
+                my $known = $entries{$name} ||= virtual_dir(undef, versions => "$path/$name");
+                $known->{mtime} = $found->{mtime};
+                restrict_access($known, $found) if ( $found->{type} == BPC_FTYPE_DIR );
             }
         } elsif ( !$previous || !same_contents($previous, $entry) ) {
             push(@links, [date_name($backup), virtual_link("$all$location", $entry->{mtime})]);
@@ -1110,6 +1124,32 @@ sub load_versions
     }
     add_entry(\%entries, @$_) foreach ( @links );
     return {entries => \%entries};
+}
+
+# Apply the owner and permissions of a directory in a backup to the corresponding directory below
+# /versions, which would otherwise reveal the names of files in private directories. As it lists
+# the names from all backups, access requires permission in each of them. If the owner or group has
+# changed, a user can have belonged to a different class before, so that the permissions of all
+# affected classes are required.
+sub restrict_access
+{
+    my($known, $found) = @_;
+    my $mode = $found->{mode} & 07777;
+
+    # The group permissions of a directory with an ACL are the mask, and not those of the group.
+    $mode &= ~070 if ( $found->{xattr} && kernel_acls($found)->{'system.posix_acl_access'} );
+
+    if ( $known->{restricted} ) {
+        my($user, $group, $other) = map { ($known->{mode} >> $_) & 7 } (6, 3, 0);
+        if ( $known->{uid} != $found->{uid} ) {
+            $user = $group = $other = $user & $group & $other;
+        } elsif ( $known->{gid} != $found->{gid} ) {
+            $group = $other = $group & $other;
+        }
+        $mode &= ($user << 6) | ($group << 3) | $other;
+    }
+    @{$known}{qw(mode uid gid restricted)} = ($mode, @{$found}{qw(uid gid)}, 1);
+    return;
 }
 
 # Return true if two entries, neither of which is a directory, have the same contents.
