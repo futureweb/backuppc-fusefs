@@ -344,6 +344,15 @@ subtest 'errors' => sub {
     is(names('/all/alpha/1/home'), 'error ' . -EIO(), 'attributes with a wrong checksum');
     like(names('/versions/alpha/home'), qr/notes/, 'versions in other backups remain accessible');
 
+    # The differences of an incremental backup are damaged.
+    $attrib->read("$Top/pc/alpha/2/" . $Bpc->fileNameEltMangle('home'), 'attrib');
+    unlink($Bpc->MD52Path($attrib->digest(), SampleBackups::COMPRESS()))
+      or die("Can't remove the attributes: $!\n");
+    SampleBackups::backups($Bpc, 'alpha', @Backups);
+    sleep(2);
+    is(names('/all/alpha/2/home'), 'error ' . -EIO(), 'damaged incremental backup');
+    is(names('/all/alpha/3/home'), 'new notes',       'backup on which it is based');
+
   SKIP: {
         skip('root can read all files', 3) if ( $> == 0 );
         SampleBackups::backups($Bpc, $_, @Backups) foreach ( qw(alpha unfinished) );

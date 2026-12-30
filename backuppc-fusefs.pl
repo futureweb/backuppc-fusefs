@@ -997,16 +997,16 @@ sub load_layers
 # throw an exception, which is returned to the application as an I/O error. Otherwise, the
 # directory would appear to be empty, and restoring it would seem to succeed.
 #
-# BackupPC::View supports all types of backups, but its processing of each file dominates the
-# time needed to traverse a directory tree. Backups of BackupPC 4 that are stored in full
-# ("filled") do not have to be merged with other backups. For these, the attrib file is read
-# directly.
+# BackupPC::View supports all types of backups, but it applies the differences of all later backups
+# again for each request. The attributes of BackupPC 4 backups are therefore read directly. In this
+# way, damaged differences are also noticed, for which BackupPC::View returns the contents of a later
+# backup.
 sub stored_files
 {
     my($state, $backup, $share, $path) = @_;
     my $view = $state->{view};
 
-    if ( $backup->{noFill} || $backup->{version} =~ /^[0-3]\./ ) {
+    if ( $backup->{version} =~ /^[0-3]\./ ) {
         my $files = $view->dirAttrib($backup->{num}, $share, $path) || {};
         check_view($view);
 
@@ -1020,34 +1020,121 @@ sub stored_files
         return \%entries;
     }
 
-    my $location = $Bpc->TopDir() . "/pc/$state->{host}/$backup->{num}/";
-    $location .= $Bpc->fileNameEltMangle($share) . $Bpc->fileNameMangle($path);
+    # Start with the next backup that is stored in full, and apply the differences of the preceding
+    # ones in reverse order.
+    my $location = $Bpc->fileNameEltMangle($share) . $Bpc->fileNameMangle($path);
+    my $stored   = retained_layers("$state->{host}/$state->{generation}/$location");
+    my $backups  = $state->{backups};
+    my $first    = $backup->{index};
+    my $i        = $first;
+    $i++ while ( $i < $#$backups && $backups->[$i]{noFill} );
 
-    # Early versions of BackupPC 4 stored an empty directory as an empty attrib file. The library
-    # would rename such a file.
-    return {} if ( -z "$location/attrib" );
-    my $attrib = BackupPC::XS::Attrib::new($backup->{compress});
-    if ( !$attrib->read($location, 'attrib') || !is_intact($attrib, $backup->{compress}) ) {
-        die("can't read the attributes of $location\n");
-    }
-    my $entries = $attrib->get() || {};
-
-    # The library treats a directory that it can't open as empty.
-    if ( !%$entries && !opendir(my $handle, $location) && $! != ENOENT ) {
-        die("can't open $location: $!\n");
-    }
-    foreach my $name ( keys(%$entries) ) {
-        my $entry = $entries->{$name};
-        if ( $entry->{type} == BPC_FTYPE_DELETED ) {
-            delete($entries->{$name});
-        } elsif ( $entry->{nlinks} ) {
-            # The attributes of hardlinked files are stored separately, by inode number.
-            $entry = $entries->{$name} = inode_attributes($view, $entry, $backup->{index});
-            $entry->{compress} = $backup->{compress};
+    my(%entries, %hardlinks);
+    for ( ; $i >= $first ; $i-- ) {
+        my($num, $compress) = @{$backups->[$i]}{qw(num compress)};
+        my $layer = $stored->[$i] ||=
+          read_attributes($Bpc->TopDir() . "/pc/$state->{host}/$num/$location", $compress);
+        foreach my $name ( keys(%$layer) ) {
+            my $entry = $layer->{$name};
+            if ( $entry->{type} == BPC_FTYPE_DELETED ) {
+                delete($entries{$name});
+                delete($hardlinks{$name});
+                next;
+            }
+            if ( $entry->{nlinks} ) {
+                # The attributes of hardlinked files are stored separately, by inode number.
+                $entry = {%{inode_attributes($view, $entry, $i)}, compress => $compress};
+                $hardlinks{$name} = $i;
+            } else {
+                delete($hardlinks{$name});
+            }
+            $entries{$name} = $entry;
         }
-        delete($entry->{name});
+
+        # If the attributes of a hardlinked file can't be read here, only its contents are missing.
+        log_error($_) foreach ( splice(@{$view->{error}}) );
+
+        # The attributes of a hardlinked file can change without a change of the directory. If they
+        # can't be read, those of a later backup would be used.
+        foreach my $name ( grep { $hardlinks{$_} != $i } keys(%hardlinks) ) {
+            my $new = inode_attributes($view, $entries{$name}, $i);
+            next if ( $new == $entries{$name} );
+            $entries{$name}   = {xattr => undef, %$new, compress => $compress};
+            $hardlinks{$name} = $i;
+        }
+        check_view($view);
     }
-    log_error($_) foreach ( splice(@{$view->{error}}) );    # from inode_attributes()
+    delete($entries{$_}{name}) foreach ( keys(%hardlinks) );
+    return \%entries;
+}
+
+# Return the list in which stored_files() retains the attributes of a directory in each backup. This
+# is useful for load_versions(), which requests the same directory in all backups. The list is
+# discarded after a second at the latest, because a backup can be renamed or repaired.
+my %Layers;
+
+sub retained_layers
+{
+    my($key) = @_;
+
+    %Layers = (key => $key, time => time, stored => [])
+      if ( !%Layers || $Layers{key} ne $key || $Layers{time} != time );
+    return $Layers{stored};
+}
+
+# Return the attributes stored in a directory of a single backup: name => entry. The result is
+# cached by the digest in the name of the attrib file, because most directories do not change
+# between backups, and refer to the same pool file. It must not be modified.
+my %RecentAttributes;    # used in the same way as %Recent, see DIRECTORY CACHE
+my %OlderAttributes;
+my $RecentAttributes = 0;    # number of entries in %RecentAttributes
+
+sub read_attributes
+{
+    my($location, $compress) = @_;
+    my $file;
+
+    # A missing directory is valid, as it is only created when its contents have changed.
+    if ( !opendir(my $dh, $location) ) {
+        return {} if ( $! == ENOENT );
+        die("can't open $location: $!\n");
+    } else {
+        ($file) = sort(grep { /^attrib(?:_|$)/ } readdir($dh));
+    }
+    return {} if ( !defined($file) || $file eq 'attrib_0' );
+
+    # Early versions of BackupPC 4 used the name "attrib". The library would rename an empty file.
+    my $is_old = $file eq 'attrib';
+    return {} if ( $is_old && -z "$location/attrib" );
+
+    my $key     = "$compress/$file";
+    my $entries = $is_old ? undef : $RecentAttributes{$key} || $OlderAttributes{$key};
+    if ( !$entries ) {
+        my $attrib = BackupPC::XS::Attrib::new($compress);
+        if ( !$attrib->read($location, $file) || !is_intact($attrib, $compress) ) {
+            die("can't read the attributes of $location\n");
+        }
+
+        # If the file has been removed in the meantime, the library returns an empty directory.
+        die("the attributes of $location have changed\n")
+          if ( !$is_old && $file ne 'attrib_' . unpack('H*', $attrib->digest() // '') );
+
+        # Empty directories have no attributes, so this file can't be read.
+        $entries = $attrib->get() || {};
+        die("the attributes of $location are damaged\n") if ( !%$entries );
+        delete($_->{name}) foreach ( values(%$entries) );
+        return $entries if ( $is_old );
+    }
+    if ( !$RecentAttributes{$key} ) {
+        my $count = 1 + keys(%$entries);
+        if ( $RecentAttributes + $count > $MaxEntries / 4 ) {
+            %OlderAttributes  = %RecentAttributes;
+            %RecentAttributes = ();
+            $RecentAttributes = 0;
+        }
+        $RecentAttributes{$key} = $entries;
+        $RecentAttributes += $count;
+    }
     return $entries;
 }
 
