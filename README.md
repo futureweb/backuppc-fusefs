@@ -95,7 +95,7 @@ The comments at the top of the script list all differences.
 ## Tests
 
 ```
-prove t/
+prove tests/
 ```
 
 The tests generate their own sample backups. They require the BackupPC libraries, but neither a

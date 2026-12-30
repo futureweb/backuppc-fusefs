@@ -3,7 +3,7 @@
 # Tests for backuppc-fusefs.pl. The FUSE callbacks are called directly on a set of generated
 # sample backups, so neither a mount nor an existing BackupPC server is required.
 #
-# Usage: prove t/
+# Usage: prove tests/
 
 use strict;
 use warnings;
