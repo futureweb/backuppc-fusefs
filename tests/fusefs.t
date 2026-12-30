@@ -93,7 +93,7 @@ SampleBackups::backups($Bpc, 'unfinished', {num => 0, type => 'partial'});
 {
     no warnings 'redefine';
     local *BackupPC::Lib::new = sub { return $Bpc };
-    local @ARGV = ('-f', '-m', '750', '-o', 'rw,no_default_permissions,fsname=test', $Top);
+    local @ARGV = ('-f', '-m', '750', '-o', 'rw,no_default_permissions', $Top);
     my $script = "$FindBin::Bin/../backuppc-fusefs.pl";
     do $script;
     die($@) if ( $@ );
@@ -143,7 +143,19 @@ subtest 'mount options' => sub {
     my %options = map { $_ => 1 } split(/,/, $Fuse{mountopts});
     ok($options{ro} && !$options{rw}, 'always read-only');
     ok(!$options{default_permissions}, 'default option disabled with no_');
-    ok($options{'fsname=test'},        'option with a value');
+    ok($options{'fsname=backuppc-fusefs'}, 'default filesystem name');
+    add_mount_options('fsname=test');
+    like(mount_options(), qr/(^|,)fsname=test(,|$)/, 'option with a value');
+};
+
+subtest 'negated options' => sub {
+    my $link = '/all/alpha/0/etc/link';
+    local @ARGV = ('--correct-links', $Top);
+    parse_command_line();
+    is(target($link), "$Top/all/alpha/0/etc/fstab", '--correct-links');
+    @ARGV = ('--no-correct-links', '--no-foreground', $Top);
+    parse_command_line();
+    is(target($link), '/etc/fstab', '--no-correct-links');
 };
 
 subtest 'layout' => sub {

@@ -69,9 +69,18 @@ cp -a /mnt/backups/latest/myhost/home/user/project /tmp  # restore a directory
 fusermount -u /mnt/backups                               # unmount
 ```
 
-By default, only the user who mounts the filesystem can access it. To give other users access, use
-`-o allow_other`, which requires `user_allow_other` in `/etc/fuse.conf` unless the program is run
-by root.
+By default, only the user who mounts the filesystem can access it. This excludes root. To give
+access to others:
+
+| Access | Options |
+|---|---|
+| Current user | (none) |
+| Current user and root | `-o allow_root` |
+| Current user, root and group `backuppc` | `-G backuppc -m 750 -o allow_other` |
+| All users | `-o allow_other` |
+
+File permissions still apply. Unless the program is run by root, `allow_root` and `allow_other`
+require `user_allow_other` in `/etc/fuse.conf`.
 
 `backuppc-fusefs.pl --help` summarises the options, and `backuppc-fusefs.pl --man` displays the
 complete manual.

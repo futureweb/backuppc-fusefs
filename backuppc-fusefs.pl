@@ -2,7 +2,7 @@
 
 # backuppc-fusefs.pl - mount BackupPC backups as a read-only filesystem
 #
-# Version 0.9.0
+# Version 0.9.1
 # Copyright (C) 2026  Jeffrey J. Kosowsky
 #
 #------------------------------------------------------------------------------------------
@@ -95,11 +95,14 @@
 #   Changed:
 #     -c, --cache       The default cache size is 131072 nodes instead of 16384.
 #     -m, --mode        The mode is interpreted as octal, with or without a leading zero.
+#     -o fsname=NAME    The default filesystem name is backuppc-fusefs.
 #     -o no_OPTION      Default mount options, such as default_permissions, can be disabled.
 #
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
+#   0.9.1   2026-12-30   The default filesystem name is backuppc-fusefs. Added --no-foreground
+#                        and --no-correct-links. Added tables of all options to the manual.
 #   0.9.0   2026-12-29   Initial release.
 #
 #------------------------------------------------------------------------------------------
@@ -233,36 +236,60 @@ delayed.
 
 =head1 OPTIONS
 
+  Option                 Default          Effect
+  -f, --foreground       off              Run in the foreground
+  -u, --uid UID          current user     Owner of the upper directories
+  -U, --user NAME        current user     Same as --uid, by name
+  -g, --gid GID          primary group    Group of the upper directories
+  -G, --group NAME       primary group    Same as --gid, by name
+  -m, --mode MODE        0755             Permissions of the upper directories
+  -l, --correct-links    off              Redirect absolute symlinks
+  -c, --cache NODES      131072           Maximum size of the cache
+  -o OPTION[,OPTION...]                   Mount options
+  -h, --help                              Display a summary of the options
+  --man                                   Display the complete manual
+  -V, --version                           Display the program version
+
+The upper directories are those that are not part of a backup: the mount point, F</all>,
+F</latest>, F</oldest>, F</versions> and the host directories. All access to the backups passes
+through them. Files in a backup always retain their original owner, group and permissions.
+
 =over 4
 
 =item B<-f>, B<--foreground>
 
-Run in the foreground and write error messages to standard error. By default, the program
-continues in the background once the filesystem is mounted, and logs errors to syslog.
+Run in the foreground and write error messages to standard error. By default, or with
+B<--no-foreground>, the program continues in the background once the filesystem is mounted, and
+logs errors to syslog.
 
 =item B<-u>, B<--uid> I<uid>
 
 =item B<-U>, B<--user> I<name>
 
-Set the owner of directories that are not part of a backup, such as host directories. The
-default is the user who runs the program. Files in a backup retain their original owner.
+Set the owner of the upper directories. The default is the user who runs the program. This option
+is rarely required.
 
 =item B<-g>, B<--gid> I<gid>
 
 =item B<-G>, B<--group> I<name>
 
-Set the group of directories that are not part of a backup. The default is the primary group of
-the user who runs the program.
+Set the group of the upper directories. The default is the primary group of the user who runs the
+program.
 
 =item B<-m>, B<--mode> I<mode>
 
-Set the permissions of directories that are not part of a backup, as an octal number. The
-default is 0755. Files in a backup retain their original permissions.
+Set the permissions of the upper directories, as an octal number. The default is 0755. In
+combination with B<--group> and B<allow_other>, this option restricts access to the members of a
+group. See L</ACCESS>.
 
 =item B<-l>, B<--correct-links>
 
-Redirect absolute symlinks to the corresponding path within the same backup. By default, the
-original target is preserved, which refers to the system on which the backups are mounted.
+Redirect absolute symlinks to the corresponding path within the same backup. This is useful for
+browsing. By default, or with B<--no-correct-links>, the original target is preserved, which
+refers to the system on which the backups are mounted.
+
+Do not use this option to restore or compare backups. Restored symlinks would refer to the mount
+point, and the targets differ between backups.
 
 =item B<-c>, B<--cache> I<nodes>
 
@@ -289,21 +316,39 @@ Display the program version.
 
 =head1 MOUNT OPTIONS
 
-Mount options are passed to FUSE. An option that is enabled by default can be disabled with the
-prefix C<no_>. The following options are the most relevant:
+  Option                      Default             Effect
+  allow_root                  off                 Root has access
+  allow_other                 off                 All users have access
+  default_permissions         on                  File permissions are enforced
+  nonempty                    off                 The mount point can contain files
+  fsname=NAME                 backuppc-fusefs     Name of the filesystem
+  attr_timeout=SECONDS        300                 Caching of file attributes
+  entry_timeout=SECONDS       300                 Caching of file names
+  negative_timeout=SECONDS    10                  Caching of missing names
+
+An option can be disabled with the prefix C<no_>, for example B<no_default_permissions>. The
+filesystem is always mounted read-only; the option B<rw> is ignored. Options that are not listed
+here are passed to FUSE. See mount.fuse(8).
 
 =over 4
 
+=item B<allow_root>
+
+Allow root to access the filesystem, in addition to the user who mounts it. This option cannot be
+combined with B<allow_other>. For users other than root, both options require the setting
+C<user_allow_other> in F</etc/fuse.conf>.
+
 =item B<allow_other>
 
-Allow other users to access the filesystem. For users other than root, this requires the setting
-C<user_allow_other> in F</etc/fuse.conf>.
+Allow all users of the system, including root, to access the filesystem. File permissions still
+apply. They are based on numeric user and group IDs, which can belong to different users on the
+system that was backed up.
 
 =item B<default_permissions>
 
-Enforce the permissions of files and directories. This option is enabled by default. With
-B<no_default_permissions>, every user who can access the mount point can read B<all files in all
-backups>. Use it with caution, in particular in combination with B<allow_other>.
+Enforce the permissions of files and directories. With B<no_default_permissions>, every user who
+can access the filesystem can read B<all files in all backups>, including password hashes and
+private keys. Do not combine B<no_default_permissions> with B<allow_other>.
 
 =item B<fsname>=I<name>
 
@@ -311,7 +356,8 @@ Set the name of the filesystem as displayed by mount(8) and df(1).
 
 =item B<nonempty>
 
-Allow mounting on a directory that is not empty.
+Allow mounting on a directory that is not empty. Its contents are hidden until the filesystem is
+unmounted.
 
 =item B<attr_timeout>=I<seconds>, B<entry_timeout>=I<seconds>
 
@@ -323,6 +369,24 @@ Set the time for which the kernel caches the absence of a name. The default is 1
 
 =back
 
+=head1 ACCESS
+
+By default, only the user who mounts the filesystem can access it. This excludes root. The
+following options give access to others:
+
+  Access                               Options
+  Current user                         (none)
+  Current user and root                -o allow_root
+  Current user, root and a group       -G GROUP -m 750 -o allow_other
+  All users                            -o allow_other
+
+The permissions of the files in a backup apply in addition, unless they are disabled with
+B<no_default_permissions>.
+
+The option B<--group> has no effect on access unless B<--mode> restricts the permissions of other
+users. It is also unrelated to the access of the program itself to the BackupPC data, which
+depends on the user who runs it.
+
 =head1 EXAMPLES
 
 Mount the backups, list a directory and unmount:
@@ -331,9 +395,13 @@ Mount the backups, list a directory and unmount:
   ls /mnt/backups/latest/myhost/etc
   fusermount -u /mnt/backups
 
-Mount the backups for all users, with group backuppc:
+Mount the backups for the current user and root:
 
-  backuppc-fusefs.pl -G backuppc -o allow_other,fsname=backuppc /mnt/backups
+  backuppc-fusefs.pl -o allow_root /mnt/backups
+
+Mount the backups for the members of group backuppc:
+
+  backuppc-fusefs.pl -G backuppc -m 750 -o allow_other /mnt/backups
 
 Compare a directory between two backups:
 
@@ -463,7 +531,7 @@ use BackupPC::Lib;
 use BackupPC::View;
 use BackupPC::XS qw(:all);
 
-our $VERSION = '0.9.0';
+our $VERSION = '0.9.1';
 
 use constant {
     BLOCK_SIZE    => 4096,          # preferred I/O size reported by stat()
@@ -486,7 +554,10 @@ my $CorrectLinks = 0;                       # redirect absolute symlinks into th
 my $MaxEntries   = 131072;                  # maximum number of nodes in the directory cache
 my $Foreground   = 0;                       # run in the foreground
 my $MountPoint;                             # absolute path of the mount point
-my %MountOptions = (default_permissions => 1);    # option => 1 or "=value"
+my %MountOptions = (                        # option => 1 or "=value"
+    default_permissions => 1,
+    fsname              => '=backuppc-fusefs',
+);
 
 my $Program = basename($0);
 my $Bpc;                                    # the BackupPC::Lib object
@@ -1543,18 +1614,18 @@ sub parse_command_line
 
     Getopt::Long::Configure('bundling');
     my $ok = GetOptions(
-        'foreground|f'    => \$Foreground,
-        'uid|u=i'         => number_option(\$OwnerUid, 0, MAX_ID),
-        'gid|g=i'         => number_option(\$OwnerGid, 0, MAX_ID),
-        'user|U=s'        => name_option(\$OwnerUid, sub { return scalar(getpwnam($_[0])) }),
-        'group|G=s'       => name_option(\$OwnerGid, sub { return scalar(getgrnam($_[0])) }),
-        'mode|m=s'        => \&mode_option,
-        'cache|c=i'       => number_option(\$MaxEntries, 32, 1 << 24),
-        'correct-links|l' => \$CorrectLinks,
-        'o=s'             => sub { add_mount_options($_[1]) },
-        'help|h|?'        => \$help,
-        'man'             => \$manual,
-        'version|V'       => \$version,
+        'foreground|f!'    => \$Foreground,
+        'uid|u=i'          => number_option(\$OwnerUid, 0, MAX_ID),
+        'gid|g=i'          => number_option(\$OwnerGid, 0, MAX_ID),
+        'user|U=s'         => name_option(\$OwnerUid, sub { return scalar(getpwnam($_[0])) }),
+        'group|G=s'        => name_option(\$OwnerGid, sub { return scalar(getgrnam($_[0])) }),
+        'mode|m=s'         => \&mode_option,
+        'cache|c=i'        => number_option(\$MaxEntries, 32, 1 << 24),
+        'correct-links|l!' => \$CorrectLinks,
+        'o=s'              => sub { add_mount_options($_[1]) },
+        'help|h|?'         => \$help,
+        'man'              => \$manual,
+        'version|V'        => \$version,
     );
 
     if ( $version ) {
