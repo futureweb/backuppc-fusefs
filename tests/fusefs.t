@@ -251,6 +251,21 @@ subtest 'hardlinks' => sub {
     is(contents('/all/alpha/0/etc/two'), "linked\n", 'contents');
 };
 
+subtest 'ACLs' => sub {
+    # Two files with "user::rw-, user:2001:rwx, group::r--, other::---" and different masks, of
+    # which rsync stores only the first
+    my $stored = pack('V*', 0x80, 4, 5, 0x80, 2001, 0x80000007);
+    foreach my $mask ( 5, 7 ) {
+        my $entry = {mode => oct('600') | $mask << 3, xattr => {'user.rsync.%aacl' => $stored}};
+        my(undef, @acl) = unpack('V (vvV)*', kernel_acls($entry)->{'system.posix_acl_access'});
+        is_deeply(
+            \@acl,
+            [1, 6, 0xFFFFFFFF, 2, 7, 2001, 4, 4, 0xFFFFFFFF, 0x10, $mask, 0xFFFFFFFF, 0x20, 0, 0xFFFFFFFF],
+            "mask $mask"
+        );
+    }
+};
+
 subtest 'versions' => sub {
     is(names('/versions'), 'alpha damaged empty unfinished', 'hosts');
     is(names('/versions/alpha'),         'boot etc home',          'names of all backups');

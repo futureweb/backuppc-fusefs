@@ -1380,7 +1380,8 @@ sub kernel_acls
             foreach my $source ( @{$AclSources{$name}} ) {
                 my($stored, $decode) = @$source;
                 next if ( !defined($entry->{xattr}{$stored}) );
-                my @acl = $decode->($entry->{xattr}{$stored}, $entry->{mode} || 0) or next;
+                my $mode = $name eq 'system.posix_acl_access' ? $entry->{mode} || 0 : undef;
+                my @acl  = $decode->($entry->{xattr}{$stored}, $mode) or next;
                 $acls{$name} = pack('V (vvV)*', ACL_VERSION, map { @$_ } @acl);
                 last;
             }
@@ -1425,19 +1426,25 @@ sub acl_from_text
 
 # Decode the format of rsync, which consists of 32-bit little-endian integers: the permissions of
 # the owner, group, mask and others, followed by pairs of an ID and permissions for specific
-# users and groups. Permissions that equal the file mode are not stored.
+# users and groups. Permissions that equal the file mode are not stored. $mode is the file mode, or
+# undefined for a default ACL.
 sub acl_from_rsync
 {
     my($data, $mode) = @_;
 
     return if ( length($data) < 16 || length($data) % 8 );
     my($owner, $group, $mask, $other, @named) = unpack('V*', $data);
-    $owner = $mode >> 6 if ( $owner == RSYNC_ACL_UNSET );
-    $group = $mode >> 3 if ( $group == RSYNC_ACL_UNSET );
-    $other = $mode      if ( $other == RSYNC_ACL_UNSET );
+    if ( defined($mode) ) {
+        $owner = $mode >> 6 if ( $owner == RSYNC_ACL_UNSET );
+        $group = $mode >> 3 if ( $group == RSYNC_ACL_UNSET );
+        $other = $mode      if ( $other == RSYNC_ACL_UNSET );
 
-    # An ACL with specific users or groups requires a mask.
-    $mask = $group if ( $mask == RSYNC_ACL_UNSET && @named );
+        # The mask of an access ACL equals the group permissions of the file mode. The stored mask
+        # is unreliable: files whose ACLs differ only in the mask share one ACL during the transfer,
+        # and all of them are stored with the mask of the first file.
+        # An ACL with specific users or groups requires a mask.
+        $mask = ($mode >> 3) & 7 if ( $mask != RSYNC_ACL_UNSET || @named );
+    }
 
     my(@users, @groups);
     while ( my($id, $access) = splice(@named, 0, 2) ) {
