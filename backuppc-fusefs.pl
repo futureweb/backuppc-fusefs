@@ -656,6 +656,7 @@ sub host_state
         my @backups = $Bpc->BackupInfoRead($host);
         $backups[$_]{index} = $_ foreach ( 0 .. $#backups );    # used by stored_files()
         $state->{backups}   = \@backups;
+        $state->{completed} = undef;    # used by oldest_and_latest()
         $state->{view}      = BackupPC::View->new($Bpc, $host, \@backups);
         $state->{signature} = $signature;
         $state->{generation}++;
@@ -875,10 +876,14 @@ sub oldest_and_latest
 {
     my($state) = @_;
 
-    my @completed = grep { $_->{type} !~ /^(?:partial|active)$/ } @{$state->{backups}};
-    return if ( !@completed );
-    @completed = sort { $a->{num} <=> $b->{num} } @completed;
-    return @completed[0, -1];
+    # The result is retained until the list of backups changes, as it is required for all hosts
+    # whenever one of the upper directories is accessed.
+    if ( !$state->{completed} ) {
+        my @completed = grep { $_->{type} !~ /^(?:partial|active)$/ } @{$state->{backups}};
+        @completed = sort { $a->{num} <=> $b->{num} } @completed;
+        $state->{completed} = @completed ? [@completed[0, -1]] : [];
+    }
+    return @{$state->{completed}};
 }
 
 # Return the start time of a backup in ISO 8601 format.
@@ -1822,9 +1827,9 @@ sub operations
         getxattr  => \&fuse_getxattr,
         statfs    => \&fuse_statfs,
         init      => \&fuse_init,
-        flush     => sub { return 0 },
-        fsync     => sub { return 0 },
     );
+    # There is no operation for flush, which would be called whenever a file is closed. Without it,
+    # the kernel stops asking after the first time.
 
     # The kernel rejects modifications of a read-only filesystem. These handlers provide
     # additional protection.
