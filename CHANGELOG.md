@@ -12,6 +12,18 @@
   directory service could delay every access to the filesystem.
 - A damaged list of backups results in an I/O error instead of a host without backups, and the
   damaged contents of a symlink or device file in an I/O error instead of a wrong or empty target.
+- The filesystem is always mounted with `nosuid` and `nodev`. Previously, setuid programs and device
+  files in the backups could take effect if the backups were mounted with `/etc/fstab`, because
+  `mount` requests the opposite by default.
+- `/versions` lists the changes of device files, whose size is recorded as zero.
+- The program ignores the signal `SIGPIPE`. Previously, it was terminated and left an unusable mount
+  point, for example if its output was piped to a program that had ended.
+- With `--foreground`, an invalid mount option results in a non-zero exit status.
+- `user.backuppc.md5` is not available for a hardlinked file whose attributes are missing.
+  Previously, it contained the checksum of an empty file.
+- An entry with an invalid ID in the ACL of a tar backup is left out.
+- Error messages start with the name of the program, and invalid options result in exit status 2.
+  Documented the exit status in the manual.
 - A stored ACL that is displayed as an ACL of the kernel can no longer be read under its original
   name, under which it is not listed either.
 

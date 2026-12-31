@@ -1,13 +1,14 @@
 package SampleBackups;
 
 # Create a small BackupPC data directory for the tests, by means of the BackupPC libraries.
-# No existing backups or configuration are used.
+# No existing backups or configuration are used. Functions for tests with a mount are included.
 
 use strict;
 use warnings;
 
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
+use Time::HiRes qw(sleep);
 
 use lib grep { -d } qw(/usr/share/backuppc/lib /usr/share/BackupPC/lib);
 use BackupPC::Lib;
@@ -15,6 +16,7 @@ use BackupPC::Storage;
 use BackupPC::XS qw(:all);
 
 use constant COMPRESS => 3;
+use constant TIMEOUT  => 15;    # maximum time for a change of the state, in seconds
 
 my @HOSTS = qw(alpha changing damaged empty hidden locked old overlap special unfinished);
 
@@ -201,6 +203,26 @@ sub store_inode
     $cache->setInode($inode, $attributes);
     $cache->flush(1);
     return;
+}
+
+# Return true if a filesystem is mounted on a directory.
+sub is_mounted
+{
+    my($dir) = @_;
+
+    open(my $fh, '<', '/proc/self/mounts') or die("Can't read the list of mounts: $!\n");
+    return !!grep { (split(/ /))[1] eq $dir } <$fh>;
+}
+
+# Wait until a condition is true. Return false after TIMEOUT.
+sub wait_until
+{
+    my($condition) = @_;
+
+    for ( my $end = time + TIMEOUT ; time < $end ; sleep(0.05) ) {
+        return 1 if ( $condition->() );
+    }
+    return 0;
 }
 
 # Write the list of backups of a host. Each backup is a hash that overrides the defaults.

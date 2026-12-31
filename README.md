@@ -122,7 +122,7 @@ access to others:
 File permissions still apply. Unless the program is run by root, `allow_root` and `allow_other`
 require `user_allow_other` in `/etc/fuse.conf`.
 
-`backuppc-fusefs.pl --help` summarises the options, and `backuppc-fusefs.pl --man` displays the
+`backuppc-fusefs.pl --help` summarizes the options, and `backuppc-fusefs.pl --man` displays the
 complete manual.
 
 ## Service
@@ -185,7 +185,8 @@ prove tests/
 
 The tests generate their own sample backups, and do not access existing backups. They require the
 BackupPC libraries. The tests in `mount.t` mount the sample backups, and are skipped if FUSE is not
-available.
+available. Those in `service.t` run the service with a temporary mount point, and are skipped if
+FUSE or the systemd instance of the current user is not available.
 
 ## Credits
 

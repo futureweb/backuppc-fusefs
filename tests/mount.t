@@ -19,8 +19,6 @@ use Time::HiRes qw(sleep);
 
 use lib "$FindBin::Bin/lib";
 
-use constant TIMEOUT => 10;    # maximum time for mounting or unmounting, in seconds
-
 BEGIN {
     plan(skip_all => 'the BackupPC libraries are not available')
       if ( !eval { require SampleBackups; 1 } );
@@ -50,15 +48,15 @@ SampleBackups::store($Bpc, 'alpha', 0, {
     ''   => {'' => {home => SampleBackups::directory()}},
     home => {
         ''     => {
-            data => SampleBackups::directory(mode => oct('750')),
+            data  => SampleBackups::directory(mode => oct('750')),
             short => $Short,
         },
         '/data' => {
-            large      => SampleBackups::file($Text, mode => oct('640')),
-            empty      => SampleBackups::file(''),
-            link       => SampleBackups::symlink_to('large'),
-            one        => {%$Linked},
-            two        => {%$Linked},
+            large => SampleBackups::file($Text, mode => oct('640')),
+            empty => SampleBackups::file(''),
+            link  => SampleBackups::symlink_to('large'),
+            one   => {%$Linked},
+            two   => {%$Linked},
             "a b\n\x{c3}\x{a9}" => SampleBackups::file("special name\n"),
         },
     },
@@ -85,29 +83,18 @@ SampleBackups::backups($Bpc, 'growing', {num => 0, type => 'partial'});
 # Mounting
 #------------------------------------------------------------------------------------------
 
-sub is_mounted
-{
-    open(my $fh, '<', '/proc/self/mounts') or die("Can't read the list of mounts: $!\n");
-    return !!grep { (split(/ /))[1] eq $Mount } <$fh>;
-}
+sub is_mounted { return SampleBackups::is_mounted($Mount) }
+sub wait_until { return SampleBackups::wait_until(@_) }
 
-# Wait until a condition is true. Return false after TIMEOUT.
-sub wait_until
-{
-    my($condition) = @_;
-
-    for ( my $end = time + TIMEOUT ; time < $end ; sleep(0.05) ) {
-        return 1 if ( $condition->() );
-    }
-    return 0;
-}
-
-# Mount the sample data by a child process that remains in the foreground.
+# Mount the sample data by a child process that remains in the foreground. Its messages are written
+# to a file, or to the specified handle.
 sub mount_samples
 {
+    my($output) = @_;
+
     $Child = fork() // die("Can't fork: $!\n");
     if ( !$Child ) {
-        open(STDERR, '>', "$Top/log/messages");
+        $output ? open(STDERR, '>&', $output) : open(STDERR, '>', "$Top/log/messages");
         exec($^X, $Script, '-f', '-o', 'no_default_permissions', '--topdir', $Top,
             '--config-dir', "$Top/conf", $Mount) or POSIX::_exit(1);
     }
@@ -144,6 +131,14 @@ sub read_file
 #------------------------------------------------------------------------------------------
 # Tests
 #------------------------------------------------------------------------------------------
+
+subtest 'invalid mount option' => sub {
+    my $command = "$^X '$Script' --topdir '$Top' --config-dir '$Top/conf' -o invalid";
+    foreach my $option ( '-f', '--no-foreground' ) {
+        isnt(system("$command $option '$Mount' >/dev/null 2>&1"), 0, "exit status, $option");
+        ok(!is_mounted(), 'not mounted');
+    }
+};
 
 mount_samples() or BAIL_OUT('the sample data cannot be mounted: ' . read_file("$Top/log/messages"));
 
@@ -264,6 +259,16 @@ subtest 'signals' => sub {
     ok(wait_until(sub { !is_mounted() }), 'unmounted although a file is open');
     close($fh);
     ok(has_ended(), 'the program ends when the file is closed');
+};
+
+subtest 'messages cannot be delivered' => sub {
+    pipe(my $reader, my $writer) or die("Can't create a pipe: $!\n");
+    ok(mount_samples($writer), 'mounted');
+    close($_) foreach ( $reader, $writer );
+    isnt(system("cat '$Data/short' >/dev/null 2>&1"), 0, 'reading a damaged file fails');
+    ok(-d "$Data/data", 'the filesystem remains accessible');
+    kill('TERM', $Child);
+    ok(has_ended() && !is_mounted(), 'unmounted');
 };
 
 # Only one command is available. It is imitated, because umount requires root.

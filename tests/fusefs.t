@@ -62,13 +62,17 @@ sub read_text
     return scalar(<$fh>);
 }
 
-# Change the list of hosts, so that the program discards all cached directories.
-sub discard_cache
+# Add a line to the list of hosts. The program then discards all cached directories.
+sub extend_hosts
 {
-    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "\n");
+    my($line) = @_;
+
+    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "$line\n");
     next_check();
     return;
 }
+sub add_host { return extend_hosts("$_[0] 0 test") }
+sub discard_cache { return extend_hosts('') }
 
 #------------------------------------------------------------------------------------------
 # Sample data
@@ -80,7 +84,7 @@ sub discard_cache
 #   4   partial
 #------------------------------------------------------------------------------------------
 
-my %Dir   = (etc => SampleBackups::directory(), boot => SampleBackups::directory());
+my %Dir    = (etc => SampleBackups::directory(), boot => SampleBackups::directory());
 my $Linked = SampleBackups::file("linked\n", nlinks => 2, inode => 7);
 
 SampleBackups::store($Bpc, 'alpha', 0, {
@@ -283,6 +287,7 @@ SampleBackups::backups(
 # Load the program with the sample data
 #------------------------------------------------------------------------------------------
 
+my $Warnings;    # messages when the program starts
 {
     no warnings 'redefine';
     local *BackupPC::Lib::new = sub { return $Bpc };
@@ -292,6 +297,7 @@ SampleBackups::backups(
     my $script = "$FindBin::Bin/../backuppc-fusefs.pl";
     do $script;
     die($@) if ( $@ );
+    $Warnings = messages(\&main);
 }
 
 sub names
@@ -375,8 +381,9 @@ sub date { return strftime('%Y-%m-%dT%H:%M:%S', localtime(1_700_000_000 + 86400 
 subtest 'mount options' => sub {
     my %options = map { $_ => 1 } split(/,/, $Fuse{mountopts});
     ok($options{ro} && !$options{rw}, 'always read-only');
-    add_mount_options('rw,nofail');
-    unlike(mount_options(), qr/(^|,)(rw|nofail)(,|$)/, 'options of /etc/fstab ignored');
+    ok($options{nosuid} && $options{nodev}, 'setuid programs and device files have no effect');
+    add_mount_options('rw,nofail,suid,dev');
+    unlike(mount_options(), qr/(^|,)(rw|nofail|suid|dev)(,|$)/, 'options of /etc/fstab ignored');
     ok(!$options{default_permissions}, 'default option disabled with no_');
     ok($options{'fsname=backuppc-fusefs'}, 'default filesystem name');
     add_mount_options('fsname=test');
@@ -401,13 +408,7 @@ subtest 'access warning' => sub {
         my($mount_point, $options) = @_;
         local @ARGV = ('-o', $options, $mount_point);
         parse_command_line();
-        my $text = '';
-        {
-            local *STDERR;
-            open(STDERR, '>', \$text) or die("Can't redirect STDERR: $!\n");
-            check_access();
-        }
-        return $text;
+        return messages(\&check_access);
     };
     my $all = 'allow_other,no_default_permissions';
     chmod(oct('750'), $Top) or die("Can't change the permissions of $Top: $!\n");
@@ -563,6 +564,20 @@ subtest 'versions' => sub {
     is(names('/versions/alpha/etc/gone'), date(0), 'deleted file');
 };
 
+# BackupPC records the size of device files as 0.
+subtest 'versions of a device file' => sub {
+    my %numbers = (0 => '4,1', 1 => '4,1', 2 => '4,2');
+    foreach my $num ( sort(keys(%numbers)) ) {
+        SampleBackups::store($Bpc, 'devices', $num, {
+            ''   => {'' => {home => SampleBackups::directory()}},
+            home => {'' => {tty => {%{SampleBackups::device($numbers{$num})}, size => 0}}},
+        });
+    }
+    SampleBackups::backups($Bpc, 'devices', map { {num => $_} } sort(keys(%numbers)));
+    add_host('devices');
+    is(names('/versions/devices/home/tty'), join(' ', map { date($_) } 0, 2), 'changes only');
+};
+
 subtest 'versions of metadata' => sub {
     my $acl = sub {
         my($mask) = @_;    # as stored by rsync, which transfers the mask of one file for several
@@ -592,8 +607,7 @@ subtest 'versions of metadata' => sub {
         });
     }
     SampleBackups::backups($Bpc, 'metadata', map { {num => $_} } 0 .. $#steps);
-    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "metadata 0 a\n");
-    next_check();
+    add_host('metadata');
 
     my $home  = '/versions-metadata/metadata/home';
     my $dates = sub { return join(' ', map { date($_) } @_) };
@@ -807,22 +821,24 @@ subtest 'unreadable list of hosts' => sub {
 };
 
 subtest 'missing list of shares' => sub {
-    is(names('/all/damaged/0'), 'home',            'intact backup');
-    is(names('/all/damaged/1'), 'error ' . -EIO(), 'incremental backup based on a damaged backup');
-    is(names('/all/damaged/2'), 'error ' . -EIO(), 'damaged backup');
-    is(names('/all/damaged/3'), '',                'empty backup');
-    is(names('/versions/damaged/home/notes'), date(0), 'versions in the intact backup');
+    my $error = 'error ' . -EIO();
+    my $text  = messages(sub {
+        is(names('/all/damaged/0'), 'home', 'intact backup');
+        is(names('/all/damaged/1'), $error, 'incremental backup based on a damaged backup');
+        is(names('/all/damaged/2'), $error, 'damaged backup');
+        is(names('/all/damaged/3'), '',     'empty backup');
+        is(names('/versions/damaged/home/notes'), date(0), 'versions in the intact backup');
+    });
+    like($text, qr/the list of shares is missing from backup $_ of damaged/, "message, backup $_")
+      foreach ( 1, 2 );
 };
 
 subtest 'unreadable list of backups' => sub {
     plan(skip_all => 'root can read all files') if ( $> == 0 );
     my $list   = "$Top/pc/locked/backups";
     my $denied = 'error ' . -EACCES();
-    my $text   = '';
     sleep(1);    # the time of a change has a resolution of one second
-    {
-        local *STDERR;
-        open(STDERR, '>', \$text) or die("Can't redirect STDERR: $!\n");
+    my $text = messages(sub {
         foreach my $locked ( $list, "$Top/pc/locked" ) {
             my $mode = (stat($locked))[2] & oct('7777');
             chmod(0, $locked) or die("Can't change the mode of $locked: $!\n");
@@ -837,7 +853,7 @@ subtest 'unreadable list of backups' => sub {
             next_check();
             like(names('/all/locked'), qr/^0 /, 'accessible again without a new mount');
         }
-    }
+    });
     my @messages = split(/\n/, $text);
     is(scalar(@messages), 1, 'logged once');
     like($messages[0], qr/can't read the list of backups of locked: /, 'message');
@@ -866,7 +882,10 @@ subtest 'errors' => sub {
     my $kernel = SampleBackups::file("kernel\n");
     unlink($Bpc->MD52Path($kernel->{digest}, $kernel->{compress}))
       or die("Can't remove the pool file: $!\n");
-    is(contents('/all/alpha/0/boot/kernel'), 'error ' . -EIO(), 'missing pool file');
+    my $text = messages(sub {
+        is(contents('/all/alpha/0/boot/kernel'), 'error ' . -EIO(), 'missing pool file');
+    });
+    like($text, qr/can't open .*: No such file/, 'message');
     is(contents('/all/alpha/0/etc/fstab'), "version 1\n", 'other files remain accessible');
     is(scalar($Fuse{mkdir}->('/x', 0)), -EROFS(), 'modifications rejected');
 };
@@ -882,18 +901,23 @@ subtest 'backups with the same start time' => sub {
 };
 
 subtest 'damaged directories and files' => sub {
-    my $home = '/all/special/1/home';
-    foreach my $attempt ( 1, 2 ) {
-        is(names("$home/damaged"), 'error ' . -EIO(), "unreadable list of files, attempt $attempt");
-        is(names('/all/special/0/home/damaged'), 'error ' . -EIO(),
-            "incremental backup based on it, attempt $attempt");
-    }
-    is(names('/versions/special/home/damaged'), '', 'versions remain accessible');
-    is(names("$home/incomplete"),     '',      'missing list of files');
-    is(names("$home/incomplete/sub"), 'error ' . -ESTALE(), 'directory below it');
-    is(contents("$home/absent"), 'error ' . -EIO(), 'file without stored contents');
-    is(contents('/all/special/0/home/absent'), 'error ' . -EIO(),
-        'the same in an incremental backup');
+    my $home  = '/all/special/1/home';
+    my $error = 'error ' . -EIO();
+    my $text  = messages(sub {
+        foreach my $attempt ( 1, 2 ) {
+            is(names("$home/damaged"), $error, "unreadable list of files, attempt $attempt");
+            is(names('/all/special/0/home/damaged'), $error,
+                "incremental backup based on it, attempt $attempt");
+        }
+        is(names('/versions/special/home/damaged'), '', 'versions remain accessible');
+        is(names("$home/incomplete"),     '',                   'missing list of files');
+        is(names("$home/incomplete/sub"), 'error ' . -ESTALE(), 'directory below it');
+        is(contents("$home/absent"), $error, 'file without stored contents');
+        is(contents('/all/special/0/home/absent'), $error, 'the same in an incremental backup');
+    });
+    like($text, qr{can't read the attributes of .*/fdamaged$}m, 'message, unreadable list');
+    like($text, qr{the list of files is missing from .*/fincomplete,}, 'message, missing list');
+    like($text, qr/does not include the contents of this file \(5 bytes\)/, 'message, file');
 };
 
 subtest 'damaged contents' => sub {
@@ -932,7 +956,6 @@ subtest 'unreadable directories' => sub {
                        ['old/1',     '/f%2f/fetc',      '/etc'] ) {
         my($backup, $stored, $path) = @$case;
         my $dir = "$Top/pc/$backup$stored";
-        # Discard the cached directories.
         discard_cache();
         my $mode = (stat($dir))[2] & oct('7777');
         chmod(0, $dir) or die("Can't change the mode of $dir: $!\n");
@@ -965,6 +988,7 @@ subtest 'extended attributes' => sub {
     is($md5->('/all/special/1/home/absent'),   -ENODATA(),             'unknown checksum');
     is($md5->('/all/alpha/0/etc'),             -ENODATA(),             'directory');
     is($md5->('/latest/alpha'),                -ENODATA(),             'virtual symlink');
+    is($md5->('/all/special/1/home/lost'),     -ENODATA(),             'missing attributes');
     is_deeply([$Fuse{listxattr}->('/all/alpha/0/etc/fstab')], [0], 'not listed');
 
     is_deeply([$Fuse{listxattr}->('/all/special/1/home/acl')], ['system.posix_acl_access', 0],
@@ -1055,8 +1079,7 @@ subtest 'shared entries' => sub {
     my @incremental = (noFill => 1, type => 'incr');
     SampleBackups::backups(
         $Bpc, 'shared', (map { {num => $_, @incremental} } 0 .. 2), {num => 3});
-    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "shared 0 test\n");
-    next_check();
+    add_host('shared');
     is(names("/all/shared/$_/home"), $_ < 2 ? 'one two' : 'one', "backup $_") foreach ( 0 .. 3 );
     is($list->(2), $list->(3), 'identical directories share their entries');
     is(get_directory('/all/shared/2/home')->{size}, 1, 'shared entries are counted once');
@@ -1094,10 +1117,17 @@ subtest 'ACL masks' => sub {
 
 subtest 'names in ACLs' => sub {
     my $text = "user::rw-\nuser:known:r--\nuser:unknown:r--\ngroup::r--\nother::---";
-    foreach my $attempt ( 1, 2 ) {
-        my @ids = map { $_->[0] == 2 ? $_->[2] : () } acl_from_text($text);
-        is("@ids", '2001', "ID of the user, unknown user left out, attempt $attempt");
-    }
+    my $log  = messages(sub {
+        foreach my $attempt ( 1, 2 ) {
+            my @ids = map { $_->[0] == 2 ? $_->[2] : () } acl_from_text($text);
+            is("@ids", '2001', "ID of the user, unknown user left out, attempt $attempt");
+        }
+        foreach my $id ( 'x', '-1', 0xFFFFFFFF, '' ) {
+            my @acl = acl_from_text("user::rw-\nuser:other:rwx:$id\nother::---");
+            is(scalar(@acl), 2, "entry with the ID '$id' left out");
+        }
+    });
+    like($log, qr/no valid ID for user $_$/m, "message, $_") foreach ( qw(unknown other) );
     is_deeply([@Queries{qw(known unknown)}], [1, 1], 'each name is looked up once');
 };
 
@@ -1127,10 +1157,7 @@ subtest 'pool is not modified' => sub {
 };
 
 subtest 'repeated messages' => sub {
-    my $text = '';
-    local *STDERR;
-    open(STDERR, '>', \$text) or die("Can't redirect STDERR: $!\n");
-    log_error($_) foreach ( 'first', 'second', 'first' );
+    my $text = messages(sub { log_error($_) foreach ( 'first', 'second', 'first' ) });
     is($text =~ s/first//g, 1, 'logged once');
 };
 
@@ -1140,6 +1167,8 @@ subtest 'selection of hosts' => sub {
     my @selected = grep { is_selected($_) } qw(al alp alpha beta empt empty hidden);
     is("@selected", 'alp alpha empty',
         'wildcards, and exclusion of an included host');
+    like($Warnings, qr/^\S+ warning: there is no host called none\n\z/,
+        'warning for unknown names');
 };
 
 subtest 'location of the data' => sub {
@@ -1158,9 +1187,10 @@ subtest 'location of the data' => sub {
     rmdir("$copy/pc") or die("Can't remove $copy/pc: $!\n");
     ok(!eval { open_backuppc(); 1 }, 'directory without backups rejected');
     @ARGV = ('--topdir', "$copy/none", $Top);
-    local *STDERR;
-    open(STDERR, '>', \my $text) or die("Can't redirect STDERR: $!\n");
-    ok(!GetOptions('topdir=s' => directory_option(\my $unused)), 'missing directory rejected');
+    my $text = messages(sub {
+        ok(!GetOptions('topdir=s' => directory_option(\my $unused)), 'missing directory rejected');
+    });
+    like($text, qr/is not a directory/, 'message');
 };
 
 done_testing();

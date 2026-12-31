@@ -14,11 +14,8 @@ use File::Path qw(make_path remove_tree);
 use File::Temp qw(tempdir);
 use FindBin;
 use Test::More;
-use Time::HiRes qw(sleep);
 
 use lib "$FindBin::Bin/lib";
-
-use constant TIMEOUT => 15;    # maximum time for a change of the state, in seconds
 
 BEGIN {
     plan(skip_all => 'the BackupPC libraries are not available')
@@ -53,22 +50,8 @@ sub property
     return $value =~ s/^\Q$name\E=//r;
 }
 
-sub is_mounted
-{
-    open(my $fh, '<', '/proc/self/mounts') or die("Can't read the list of mounts: $!\n");
-    return !!grep { (split(/ /))[1] eq $Mount } <$fh>;
-}
-
-# Wait until a condition is true. Return false after TIMEOUT.
-sub wait_until
-{
-    my($condition) = @_;
-
-    for ( my $end = time + TIMEOUT ; time < $end ; sleep(0.1) ) {
-        return 1 if ( $condition->() );
-    }
-    return 0;
-}
+sub is_mounted { return SampleBackups::is_mounted($Mount) }
+sub wait_until { return SampleBackups::wait_until(@_) }
 
 # Install the service, and change its settings in the same way as "systemctl edit".
 sub install_service

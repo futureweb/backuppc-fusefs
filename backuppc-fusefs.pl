@@ -124,11 +124,15 @@
 #
 #   0.9.4   2026-12-30   Renamed /versions-attributes to /versions-metadata. Added the mount
 #                        option nofail, and documented mounting by means of /etc/fstab. Added
-#                        an optional systemd service. The filesystem is also unmounted on
-#                        systems without fusermount when the program is terminated. The IDs
-#                        of users and groups in the ACLs of tar backups are looked up only
-#                        once.
-#
+#                        an optional systemd service. Setuid programs and device files in the
+#                        backups never take effect, not even if /etc/fstab is used. Damaged
+#                        lists of backups, symlinks and device files result in an error.
+#                        Changes of device files are listed in /versions. A failure to mount
+#                        is also reported in the exit status with --foreground. The program
+#                        is no longer terminated if its messages cannot be delivered. The
+#                        filesystem is also unmounted on systems without fusermount when the
+#                        program is terminated. The IDs of users and groups in the ACLs of tar
+#                        backups are looked up only once.
 #   0.9.3   2026-12-30   Added /versions-attributes, which lists the changes of the owner,
 #                        permissions and extended attributes of each file. Damaged or
 #                        incomplete files, attributes and hardlinks, and unreadable
@@ -190,8 +194,8 @@ B<fusermount -u> I<mountpoint>
 =head1 DESCRIPTION
 
 B<backuppc-fusefs.pl> makes all backups of a BackupPC server available as a filesystem, so that
-they can be searched, compared and restored with standard tools such as ls(1), find(1), du(1),
-diff(1), cp(1), tar(1) and rsync(1).
+they can be searched, compared and restored with standard tools such as L<ls(1)>, L<find(1)>,
+L<du(1)>, L<diff(1)>, L<cp(1)>, L<tar(1)> and L<rsync(1)>.
 
 Files are presented uncompressed, with their original names, ownership, permissions,
 modification times, symlinks, extended attributes and ACLs. Every backup appears as a complete
@@ -598,9 +602,10 @@ Display the program version.
   auto_cache                  on                  File contents are cached until they change
 
 An option can be disabled with the prefix C<no_>, for example B<no_default_permissions>. The
-filesystem is always mounted read-only; the option B<rw> is ignored. The option B<nofail> of
-F</etc/fstab> is accepted without effect on the filesystem. Options that are not listed here are
-passed to FUSE. See mount.fuse(8).
+filesystem is always mounted with the options B<ro>, B<nosuid> and B<nodev>, so that setuid programs
+and device files in the backups have no effect. The options B<rw>, B<suid> and B<dev> are ignored.
+The option B<nofail> of F</etc/fstab> is accepted without effect on the filesystem. Options that are
+not listed here are passed to FUSE. See L<mount.fuse(8)>.
 
 =over 4
 
@@ -626,7 +631,7 @@ directory. See L</Access to all files>.
 
 =item B<fsname>=I<name>
 
-Set the name of the filesystem as displayed by mount(8) and df(1).
+Set the name of the filesystem as displayed by L<mount(8)> and L<df(1)>.
 
 =item B<nonempty>
 
@@ -709,12 +714,20 @@ on request:
   sudo mount /mnt/backups
   sudo umount /mnt/backups
 
-This requires mount.fuse(8), which is part of the package fuse.
+This requires L<mount.fuse(8)>, which is part of the package fuse.
 
 The program is run by root, and executes the Perl code in the configuration file F<config.pl> of
 BackupPC. Any user who can modify this file, which normally includes user backuppc, can therefore
-execute commands as root. To avoid this, run the program as a systemd service by user backuppc
-instead. The service file and its instructions are part of the distribution of this program.
+execute commands as root. The systemd service that is distributed with this program avoids this,
+because it runs the program as user backuppc. See F<README.md> for instructions.
+
+=head1 EXIT STATUS
+
+  0    The filesystem was mounted. With --foreground, it has also been unmounted.
+  1    The filesystem could not be mounted.
+  2    An option is invalid, or the number of mount points is not one.
+
+The reason for a failure is written to standard error.
 
 =head1 EXAMPLES
 
@@ -941,7 +954,7 @@ later. There is no warranty, to the extent permitted by law.
 
 =head1 SEE ALSO
 
-BackupPC(8), fusermount(1), mount.fuse(8)
+L<BackupPC(8)>, L<fusermount(1)>, L<mount.fuse(8)>
 
 =cut
 
@@ -950,8 +963,10 @@ BackupPC(8), fusermount(1), mount.fuse(8)
 #
 #   Configuration        Default settings
 #   Logging              Error reporting to stderr or syslog
+#   Caches               Storage of a limited number of recently used values
 #   Host state           Backup list of each host, reloaded when it changes
 #   Entries              Attributes of files and directories
+#   Stored attributes    Access to the attributes in the backups
 #   Directory loading    Contents of the directories at each level of the filesystem
 #   File versions        Contents of the directories below /versions
 #   Directory cache      Path lookup and caching of loaded directories
@@ -2114,11 +2129,14 @@ sub same_contents
     my($first, $second) = @_;
 
     return 0 if ( $first->{type} != $second->{type} || $first->{size} != $second->{size} );
-    return 1 if ( $first->{size} == 0 );
+
+    # Device files have a digest, although their size can be recorded as 0.
     if ( length($first->{digest} // '') && length($second->{digest} // '') ) {
         return $first->{digest} eq $second->{digest};
     }
-    return $first->{mtime} == $second->{mtime};    # no digest in BackupPC 3 backups
+
+    # Empty files have no digest, and neither do files in BackupPC 3 backups.
+    return $first->{size} == 0 || $first->{mtime} == $second->{mtime};
 }
 
 # Return true if two entries have the same type, owner, group, permissions and extended attributes.
@@ -2448,8 +2466,8 @@ sub acl_from_text
         next if ( !defined($tags->[1]) );
         $id = $who if ( !defined($id) && $who =~ /^\d+$/ );
         $id = find_id($kind, $who) if ( !defined($id) );
-        if ( !defined($id) ) {
-            log_error("ACL entry left out: there is no $kind called $who on this system");
+        if ( !defined($id) || $id !~ /^\d+\z/ || $id > MAX_ID ) {
+            log_error("ACL entry left out: there is no valid ID for $kind $who");
             next;
         }
         push(@acl, [$tags->[1], $permissions, $id]);
@@ -2663,11 +2681,11 @@ sub stored_md5
     my($entry) = @_;
 
     return if ( $entry->{type} != BPC_FTYPE_FILE );
-    return md5_hex('') if ( !$entry->{size} );
-    return if ( !length($entry->{digest} // '') );
 
     # If different files have the same checksum, BackupPC appends a number to the digest.
-    return unpack('H32', $entry->{digest});
+    return unpack('H32', $entry->{digest}) if ( length($entry->{digest} // '') );
+    return if ( $entry->{size} || $entry->{damaged} );
+    return md5_hex('');
 }
 
 # Return the value of an extended attribute. MD5_ATTRIBUTE is not included in the list of
@@ -2802,6 +2820,7 @@ sub parse_command_line
     my($help, $manual, $version);
 
     Getopt::Long::Configure('bundling');
+    local $SIG{__WARN__} = sub { print STDERR "$Program: $_[0]" };    # for invalid options
     my $ok = GetOptions(
         'foreground|f!'    => \$Foreground,
         'uid|u=i'          => number_option(\$OwnerUid, 0, MAX_ID),
@@ -2829,8 +2848,8 @@ sub parse_command_line
     # The usage and manual are generated from the POD documentation in this file.
     pod2usage(-exitval => 0, -verbose => 1) if ( $help );
     pod2usage(-exitval => 0, -verbose => 2, -noperldoc => 1) if ( $manual );
-    pod2usage(-exitval => 1, -verbose => 0) if ( !$ok );
-    pod2usage(-exitval => 1, -verbose => 0, -message => "Give one directory to mount on.")
+    pod2usage(-exitval => 2, -verbose => 0) if ( !$ok );
+    pod2usage(-exitval => 2, -verbose => 0, -message => "$Program: specify one mount point")
       if ( @ARGV != 1 );
 
     die("$ARGV[0] is not a directory\n") if ( !-d $ARGV[0] );
@@ -2843,9 +2862,10 @@ sub parse_command_line
 # Return the mount options as a comma-separated string.
 sub mount_options
 {
-    # The BackupPC pool must never be modified. Always mount the filesystem read-only.
-    delete($MountOptions{rw});
-    $MountOptions{ro} = 1;
+    # The BackupPC pool must never be modified, and the setuid programs and device files in the
+    # backups must not take effect. If /etc/fstab is used, mount(8) requests the opposite.
+    delete(@MountOptions{qw(rw suid dev)});
+    @MountOptions{qw(ro nosuid nodev)} = (1, 1, 1);
 
     # This option in /etc/fstab applies to the start of the system, and is unknown to FUSE.
     delete($MountOptions{nofail});
@@ -2892,7 +2912,7 @@ sub check_access
 sub open_backuppc
 {
     my $bpc = BackupPC::Lib->new($TopDir, undef, $ConfDir // '', 1)
-      or die("Can't read the BackupPC configuration\n");
+      or die("can't read the BackupPC configuration\n");
 
     # Paths in config.pl take precedence over the arguments, but refer to the original location of
     # the data. Restore the specified paths.
@@ -2907,7 +2927,7 @@ sub open_backuppc
         BackupPC::XS::Lib::ConfInit($bpc->TopDir(), @settings);
     }
     my $data = $bpc->TopDir() . '/pc';
-    die("There are no BackupPC data in " . $bpc->TopDir() . ": can't read $data: $!\n")
+    die("there are no BackupPC data in " . $bpc->TopDir() . ": can't read $data: $!\n")
       if ( !-d $data );
     return $bpc;
 }
@@ -2923,15 +2943,16 @@ sub check_hosts
     return;
 }
 
-my $ReadyPipe;    # signals a successful mount to the original process
+my $ReadyPipe;        # signals a successful mount to the original process
+my $IsMounted = 0;    # true when the filesystem has been mounted
 
 # Continue in the background. The original process waits until the filesystem is mounted, and
 # reports a failure in its exit status.
 sub daemonize
 {
-    pipe(my $reader, $ReadyPipe) or die("Can't create pipe: $!\n");
+    pipe(my $reader, $ReadyPipe) or die("can't create a pipe: $!\n");
     my $pid = fork();
-    die("Can't fork: $!\n") if ( !defined($pid) );
+    die("can't fork: $!\n") if ( !defined($pid) );
     if ( $pid ) {
         close($ReadyPipe);
         exit(0) if ( defined(readline($reader)) );
@@ -2939,15 +2960,16 @@ sub daemonize
         exit(1);
     }
     close($reader);
-    setsid() or die("Can't start a new session: $!\n");
-    chdir('/') or die("Can't change to /: $!\n");
-    open(STDIN, '<', '/dev/null') or die("Can't read /dev/null: $!\n");
+    setsid() or die("can't start a new session: $!\n");
+    chdir('/') or die("can't change to /: $!\n");
+    open(STDIN, '<', '/dev/null') or die("can't read /dev/null: $!\n");
     return;
 }
 
 # Complete the transition to the background. FUSE calls this when the filesystem is mounted.
 sub fuse_init
 {
+    $IsMounted = 1;
     if ( $ReadyPipe ) {
         openlog($Program, 'pid', 'daemon');
         $LogToSyslog = 1;
@@ -2962,12 +2984,13 @@ sub fuse_init
 }
 
 # Unmount the filesystem when the program is terminated by a signal. Otherwise, the mount point
-# would remain in an unusable state.
+# would remain in an unusable state. SIGPIPE is ignored, because it only indicates that messages
+# cannot be delivered, for example if the output is piped to a program that has ended.
 #
 # The handlers are installed with sigaction(), because Perl defers regular signal handlers until
 # control returns from the FUSE library, which can take indefinitely. The program ends when the
 # library detects the unmount. A lazy unmount is used to support filesystems that are in use.
-sub unmount_on_signals
+sub handle_signals
 {
     # The first command that is installed is executed. Systems with only FUSE 3 programs can lack
     # fusermount. The command umount requires root, who can mount without any of the others.
@@ -2983,6 +3006,7 @@ sub unmount_on_signals
     foreach my $signal ( SIGINT, SIGTERM, SIGHUP ) {
         sigaction($signal, POSIX::SigAction->new($unmount));
     }
+    $SIG{PIPE} = 'IGNORE';
     return;
 }
 
@@ -3019,16 +3043,16 @@ sub operations
     return map { $_ => guarded($_, $operations{$_}) } keys(%operations);
 }
 
-# Mount the filesystem and process requests until it is unmounted.
+# Mount the filesystem and process requests until it is unmounted. Return the exit status.
 sub main
 {
     parse_command_line();
     check_access();
-    eval { require Fuse } or die("Can't load the Perl module Fuse: $@");
+    eval { require Fuse } or die("can't load the Perl module Fuse: $@");
     $Bpc = open_backuppc();
     check_hosts();
     daemonize() if ( !$Foreground );
-    unmount_on_signals();
+    handle_signals();
 
     # The BackupPC libraries are not thread-safe, which requires single-threaded operation.
     Fuse::main(
@@ -3037,7 +3061,12 @@ sub main
         threaded   => 0,
         operations(),
     );
-    return;
+    return $IsMounted ? 0 : 1;    # FUSE has displayed the reason for a failure
 }
 
-main();
+# The tests load this file without executing it.
+if ( !caller ) {
+    my $status = eval { main() };
+    print STDERR "$Program: $@" if ( !defined($status) );
+    exit($status // 1);
+}
