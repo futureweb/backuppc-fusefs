@@ -2,7 +2,7 @@
 
 # backuppc-fusefs.pl - mount BackupPC backups as a read-only filesystem
 #
-# Version 0.9.4
+# Version 0.9.5
 # Copyright (C) 2026  Jeffrey J. Kosowsky
 #
 #------------------------------------------------------------------------------------------
@@ -140,6 +140,12 @@
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
+#   0.9.5   2026-12-31   Directories that BackupPC is changing during a backup or deletion result
+#                        in the error "Device or resource busy" instead of wrong contents.
+#                        Missing backups and contents that are longer than recorded result in
+#                        an I/O error. Files of a backup that has just changed can be opened by
+#                        many processes at the same time. Corrected times after January 2038
+#                        and the restoration of files on systems with SELinux.
 #   0.9.4   2026-12-31   Renamed /versions-attributes to /versions-metadata. The symlinks named
 #                        after the start time of a backup are now in /all-by-time instead of
 #                        /all. Added the mount option nofail, and documented mounting by means
@@ -153,13 +159,7 @@
 #                        program is terminated. The IDs of users and groups in the ACLs of tar
 #                        backups are looked up only once. Directories no longer appear empty if
 #                        BackupPC replaces their list of files at the same time, or if an
-#                        interrupted backup has left a temporary file. Directories that
-#                        BackupPC is changing during a backup or deletion result in the error
-#                        "Device or resource busy" instead of wrong contents. Missing backups
-#                        and contents that are longer than recorded result in an I/O error.
-#                        Files of a backup that has just changed can be opened by many
-#                        processes at the same time. Corrected times after January 2038 and the
-#                        restoration of files on systems with SELinux.
+#                        interrupted backup has left a temporary file.
 #   0.9.3   2026-12-30   Added /versions-attributes, which lists the changes of the owner,
 #                        permissions and extended attributes of each file. Damaged or
 #                        incomplete files, attributes and hardlinks, and unreadable
@@ -1114,7 +1114,7 @@ use BackupPC::Lib;
 use BackupPC::View;
 use BackupPC::XS qw(:all);
 
-our $VERSION = '0.9.4';
+our $VERSION = '0.9.5';
 
 use constant {
     BLOCK_SIZE     => 4096,         # preferred I/O size reported by stat()

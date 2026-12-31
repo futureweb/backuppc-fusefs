@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.9.5 (2026-12-31)
+
+The following changes are based on a review and a pull request by Andreas Schnederle-Wagner:
+
+- While BackupPC changes a directory of a completed backup, accessing it results in the error
+  "Device or resource busy". This occurs during an incremental backup, and while a backup is
+  deleted. Previously, new, changed or missing files could be displayed without an error.
+- `/latest` does not refer to the copy of a backup that BackupPC makes before it starts the next
+  one.
+- A backup whose directory is missing, although it is in the list of backups, results in an I/O
+  error. The same applies to earlier backups that depend on it. Previously, they could be displayed
+  with the contents of a later backup.
+- Reading a file whose damaged contents are longer than its recorded size results in an I/O error.
+  Previously, such damage was often not detected.
+- Files can be opened reliably while many processes read a backup that has just changed. Previously,
+  the error "Stale file handle" could occur.
+- Modification times after January 2038 are displayed correctly.
+- If SELinux is active, stored SELinux labels are not listed. Previously, `rsync -X` and `cp -a`
+  assigned the label of the mounted filesystem to restored files.
+- Hardlinks in BackupPC 3 backups whose target starts with `./` are accessible.
+- The mask of an ACL is no longer missing if a file has the setgid bit and neither the owner nor the
+  group has permissions.
+- An attribute named `user.backuppc.md5` that is stored in the backup takes precedence over the
+  checksum.
+- Changes of the list of backups within the same second are detected, and a list that BackupPC has
+  not replaced completely results in an I/O error instead of a host without backups.
+- The messages of the BackupPC libraries are logged instead of being retained in memory.
+- The program ignores the setting `MyPath` of BackupPC, which could prevent it from finding
+  `fusermount`.
+
+Other changes:
+
+- Documented how to restore files while BackupPC is running, and which version of `rsync` is
+  required to exclude SELinux labels.
+- Documented that this is a new program and not a drop-in replacement for `backuppcfs.pl`, and how
+  the paths correspond.
+
 ## 0.9.4 (2026-12-31)
 
 - Renamed `/versions-attributes` to `/versions-metadata`, as opposed to `/versions`, which lists the
@@ -30,40 +67,10 @@
 - An entry with an invalid ID in the ACL of a tar backup is left out.
 - Error messages start with the name of the program, and invalid options result in exit status 2.
   Documented the exit status in the manual.
-- Documented that this is a new program and not a drop-in replacement for `backuppcfs.pl`, and how
-  the paths correspond.
 - Documented that the BackupPC libraries execute Perl code in the lists of backups, so that
   `--topdir` requires data from a trusted source.
 - A stored ACL that is displayed as an ACL of the kernel can no longer be read under its original
   name, under which it is not listed either.
-
-The following changes are based on a review and a pull request by Andreas Schnederle-Wagner:
-
-- While BackupPC changes a directory of a completed backup, accessing it results in the error
-  "Device or resource busy". This occurs during an incremental backup, and while a backup is
-  deleted. Previously, new, changed or missing files could be displayed without an error.
-- `/latest` does not refer to the copy of a backup that BackupPC makes before it starts the next
-  one.
-- A backup whose directory is missing, although it is in the list of backups, results in an I/O
-  error. The same applies to earlier backups that depend on it. Previously, they could be displayed
-  with the contents of a later backup.
-- Reading a file whose damaged contents are longer than its recorded size results in an I/O error.
-  Previously, such damage was often not detected.
-- Files can be opened reliably while many processes read a backup that has just changed. Previously,
-  the error "Stale file handle" could occur.
-- Modification times after January 2038 are displayed correctly.
-- If SELinux is active, stored SELinux labels are not listed. Previously, `rsync -X` and `cp -a`
-  assigned the label of the mounted filesystem to restored files.
-- Hardlinks in BackupPC 3 backups whose target starts with `./` are accessible.
-- The mask of an ACL is no longer missing if a file has the setgid bit and neither the owner nor the
-  group has permissions.
-- An attribute named `user.backuppc.md5` that is stored in the backup takes precedence over the
-  checksum.
-- Changes of the list of backups within the same second are detected, and a list that BackupPC has
-  not replaced completely results in an I/O error instead of a host without backups.
-- The messages of the BackupPC libraries are logged instead of being retained in memory.
-- The program ignores the setting `MyPath` of BackupPC, which could prevent it from finding
-  `fusermount`.
 
 ## 0.9.3 (2026-12-30)
 
