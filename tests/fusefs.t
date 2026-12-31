@@ -9,7 +9,7 @@ use strict;
 use warnings;
 
 use Digest::MD5 qw(md5_hex);
-use Errno qw(EIO ENODATA ENOENT EROFS);
+use Errno qw(EACCES EIO ENODATA ENOENT EROFS);
 use Fcntl qw(:mode);
 use FindBin;
 use POSIX qw(strftime);
@@ -143,6 +143,9 @@ SampleBackups::backups(
 );
 SampleBackups::backups($Bpc, 'hidden', {num => 0});
 
+SampleBackups::store($Bpc, 'locked', 0, {'' => {'' => {home => SampleBackups::directory()}}});
+SampleBackups::backups($Bpc, 'locked', {num => 0});
+
 #------------------------------------------------------------------------------------------
 # Load the program with the sample data
 #------------------------------------------------------------------------------------------
@@ -255,7 +258,7 @@ subtest 'negated options' => sub {
 
 subtest 'layout' => sub {
     is(names('/'),    'all latest oldest versions', 'top level');
-    is(names('/all'), 'alpha damaged empty special unfinished', 'hosts without the excluded host');
+    is(names('/all'), 'alpha damaged empty locked special unfinished', 'hosts without the excluded host');
     my @names = (0 .. 4, 'latest', 'oldest', map { date($_) } 0 .. 4);
     is(names('/all/alpha'), join(' ', sort(@names)), 'backups');
     is(names('/all/empty'), '', 'host without backups');
@@ -265,7 +268,7 @@ subtest 'layout' => sub {
 };
 
 subtest 'latest and oldest' => sub {
-    is(names('/latest'), 'alpha damaged special',  'only hosts with a completed backup');
+    is(names('/latest'), 'alpha damaged locked special', 'only hosts with a completed backup');
     is(target('/latest/alpha'), '../all/alpha/3', 'partial backup skipped');
     is(target('/oldest/alpha'), '../all/alpha/0', 'oldest');
     is(target('/all/alpha/latest'), '3', 'latest in the host directory');
@@ -318,7 +321,7 @@ subtest 'hardlinks' => sub {
 };
 
 subtest 'versions' => sub {
-    is(names('/versions'), 'alpha damaged empty special unfinished', 'hosts');
+    is(names('/versions'), 'alpha damaged empty locked special unfinished', 'hosts');
     is(names('/versions/alpha'),         'boot etc home',          'names of all backups');
     is(names('/versions/alpha/home/notes'), join(' ', map { date($_) } 1, 3, 4), 'changes only');
     is(target('/versions/alpha/home/notes/' . date(3)), '../../../../all/alpha/3/home/notes', 'target');
@@ -378,6 +381,35 @@ subtest 'missing list of shares' => sub {
     is(names('/all/damaged/2'), 'error ' . -EIO(), 'damaged backup');
     is(names('/all/damaged/3'), '',                'empty backup');
     is(names('/versions/damaged/home/notes'), date(0), 'versions in the intact backup');
+};
+
+subtest 'unreadable list of backups' => sub {
+    plan(skip_all => 'root can read all files') if ( $> == 0 );
+    my $list   = "$Top/pc/locked/backups";
+    my $denied = 'error ' . -EACCES();
+    my $text   = '';
+    {
+        local *STDERR;
+        open(STDERR, '>', \$text) or die("Can't redirect STDERR: $!\n");
+        foreach my $locked ( $list, "$Top/pc/locked" ) {
+            my $mode = (stat($locked))[2] & oct('7777');
+            chmod(0, $locked) or die("Can't change the mode of $locked: $!\n");
+            utime(undef, undef, $list);    # a list that has already been read would remain in use
+            sleep(2);
+            is(names("/$_/locked"), $denied, "/$_, no access to $locked") foreach ( qw(all versions) );
+            is(attributes('/all/locked/0')->{error}, -EACCES(), 'backup');
+            ok(attributes('/all/locked')->{mode}, 'the host itself is displayed');
+            unlike(names('/latest'), qr/locked/, 'no latest backup');
+            like(names('/latest'),   qr/alpha/,  'other hosts remain accessible');
+            chmod($mode, $locked) or die("Can't restore the mode of $locked: $!\n");
+            sleep(2);
+            like(names('/all/locked'), qr/^0 /, 'accessible again without a new mount');
+        }
+    }
+    my @messages = split(/\n/, $text);
+    is(scalar(@messages), 1, 'logged once');
+    like($messages[0], qr/can't read the list of backups of locked: /, 'message');
+    is(names('/all/empty'), '', 'a host without backups is empty');
 };
 
 subtest 'errors' => sub {
@@ -464,7 +496,7 @@ subtest 'location of the data' => sub {
     is($bpc->TopDir(),  $copy,        '--topdir');
     is($bpc->ConfDir(), "$copy/conf", '--config-dir');
     like($bpc->MD52Path('0' x 16, 3), qr{^\Q$copy\E/cpool/}, 'pool');
-    is(join(' ', sort(keys(%{$bpc->HostInfoRead()}))), 'alpha damaged empty hidden special unfinished', 'hosts');
+    is(join(' ', sort(keys(%{$bpc->HostInfoRead()}))), 'alpha damaged empty hidden locked special unfinished', 'hosts');
     rmdir("$copy/pc") or die("Can't remove $copy/pc: $!\n");
     ok(!eval { open_backuppc(); 1 }, 'directory without backups rejected');
     @ARGV = ('--topdir', "$copy/none", $Top);

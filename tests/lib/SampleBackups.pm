@@ -15,7 +15,7 @@ use BackupPC::XS qw(:all);
 
 use constant COMPRESS => 3;
 
-my @HOSTS = qw(alpha damaged empty hidden special unfinished);
+my @HOSTS = qw(alpha damaged empty hidden locked special unfinished);
 
 # Create the data directory. Return its path.
 sub create

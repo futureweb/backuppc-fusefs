@@ -11,6 +11,8 @@
 - A directory whose list of files cannot be read, and a file whose contents were not stored, result
   in an I/O error instead of appearing empty. A directory without a list that contains
   subdirectories on disk is reported in the log.
+- A host whose list of backups cannot be read results in an error such as "Permission denied", and
+  a message in the log, instead of appearing to have no backups.
 - Empty `attrib` files of earlier versions of BackupPC are no longer renamed to `attrib_0`, which
   occurred if the program was run with write access to the backups.
 - Default mount options such as `attr_timeout` can be disabled with the prefix `no_`.

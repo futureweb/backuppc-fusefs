@@ -116,7 +116,9 @@
 #                        attrib files are no longer renamed. Default mount options such as
 #                        attr_timeout can be disabled with no_. Repeated errors are logged
 #                        again after 10 minutes. Backups with the same start time have distinct
-#                        names. Documented how to search all versions of a file with grep.
+#                        names. A host whose list of backups cannot be read results in an
+#                        error instead of appearing to have no backups. Documented how to
+#                        search all versions of a file with grep.
 #   0.9.1   2026-12-30   The default filesystem name is backuppc-fusefs. Added --no-foreground
 #                        and --no-correct-links. Added a warning if all users can read all
 #                        files. Added tables of all options to the manual. A backup whose list
@@ -319,11 +321,11 @@ latest backup or are missing from it:
     [ "$(md5sum < "$file" | cut -c 1-32)" = "$stored" ] || echo "$file"
   done
 
-The attribute is available for regular files only, and not for files in BackupPC 3 backups that
-have no checksum. Reading it requires permission to read the file. If the name refers to an
-absolute symlink, the file on the current system is used instead of the one in the backup, unless
-the option B<--correct-links> is specified. The attribute has to be requested by name. It is omitted from the list of attributes, as
-B<cp -a> and B<rsync -X> would otherwise add it to restored files.
+The attribute is available for regular files only, and not for files in BackupPC 3 backups that have
+no checksum. Reading it requires permission to read the file. If the name refers to an absolute
+symlink, the file on the current system is used instead of the one in the backup, unless the option
+B<--correct-links> is specified. The attribute has to be requested by name. It is omitted from the
+list of attributes, as B<cp -a> and B<rsync -X> would otherwise add it to restored files.
 
 =head1 OPTIONS
 
@@ -641,6 +643,12 @@ and the reason is logged. Such a backup is omitted from F</versions>.
 
 =item *
 
+If the current user is not permitted to read the list of backups of a host, accessing the
+directories of that host results in the error "Permission denied", and a message is logged. The host
+is omitted from F</latest> and F</oldest>. A host without any backups is displayed as empty.
+
+=item *
+
 If the stored list of files of a directory cannot be read, listing the directory results in an I/O
 error. If a directory has no such list, it is normally empty. If it nevertheless contains
 subdirectories on disk, it is displayed as empty and a message is logged.
@@ -800,7 +808,7 @@ sub log_error
 # Each change increments the generation number, which invalidates cached directories.
 #------------------------------------------------------------------------------------------
 
-my %Hosts;    # host name => { host, signature, checked, generation, view, backups }
+my %Hosts;    # host name => { host, signature, checked, generation, view, backups, error }
 
 # Return a string that identifies the current version of a file. BackupPC replaces files rather
 # than modifying them, so that at least one of the components changes.
@@ -825,16 +833,33 @@ sub host_state
     # detected by the next check.
     my $signature = file_signature($Bpc->TopDir() . "/pc/$host/backups");
     if ( $signature ne $state->{signature} ) {
+        $state->{error} = backup_list_error($host);
         my @backups = $Bpc->BackupInfoRead($host);
         $backups[$_]{index} = $_ foreach ( 0 .. $#backups );    # used by stored_files()
         assign_date_names(\@backups);
         $state->{backups}   = \@backups;
         $state->{view}      = BackupPC::View->new($Bpc, $host, \@backups);
-        $state->{signature} = $signature;
         $state->{generation}++;
+
+        # A change of permissions does not affect the signature. Without a stored signature, an
+        # unreadable list is read again by the next check.
+        $state->{signature} = $state->{error} ? '' : $signature;
     }
     $state->{checked} = $now;
     return $state;
+}
+
+# Return the error code if the backup list of a host exists but cannot be read, and 0 otherwise.
+# BackupInfoRead() returns an empty list in both cases.
+sub backup_list_error
+{
+    my($host) = @_;
+
+    my $file = $Bpc->TopDir() . "/pc/$host/backups";
+    return 0 if ( open(my $fh, '<', $file) || $! == ENOENT );
+    my $error = $! + 0;
+    log_error("can't read the list of backups of $host: $file: $!");
+    return $error;
 }
 
 # Assign a name to each backup, which consists of its start time in ISO 8601 format. If the local
@@ -1344,7 +1369,7 @@ sub load_versions
             $dir = get_directory("/all$location") if ( $entry && $entry->{type} == BPC_FTYPE_DIR );
             1;
         };
-        log_error($@) if ( !$ok );
+        log_error($@) if ( !$ok && !ref($@) );
         next if ( !$ok || !$entry );
         if ( $dir ) {
             foreach my $name ( keys(%{$dir->{entries}}) ) {
@@ -1471,6 +1496,7 @@ sub load_directory
 
     my $host  = defined($entry->{host}) ? $entry->{host} : $parent->{host};
     my $state = host_state($host);
+    die({errno => $state->{error}}) if ( $state->{error} );
     my $dir;
     if ( defined($entry->{versions}) ) {
         $dir = load_versions($state, $entry->{versions});
@@ -1861,14 +1887,17 @@ sub fuse_statfs
     return (255, 0, 0, 0, 0, BLOCK_SIZE);
 }
 
-# Return a wrapper that converts an exception in an operation into an I/O error. Otherwise, the
-# exception would terminate the program and leave an unusable mount point.
+# Return a wrapper that converts an exception in an operation into an error code. Otherwise, the
+# exception would terminate the program and leave an unusable mount point. An exception is either
+# a message, which is logged and results in an I/O error, or a hash with the key errno, whose cause
+# has already been logged.
 sub guarded
 {
     my($name, $operation) = @_;
 
     return sub {
         my @result = eval { $operation->(@_) };
+        return -$@->{errno} if ( ref($@) );
         if ( $@ ne '' ) {
             log_error("$name " . (defined($_[0]) ? $_[0] : '') . ": $@");
             return -EIO();
