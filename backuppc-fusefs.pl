@@ -8,7 +8,7 @@
 #------------------------------------------------------------------------------------------
 # CREDITS
 #
-# This is a brand new implementation, but the idea and many of the features come from others,
+# This is a brand new implementation, but the idea and many of the core features come from others,
 # who developed and maintained the original backuppc-fuse.pl and its successor backuppcfs.pl:
 #
 #   Stephen Day       2009   The original backuppc-fuse.pl program
@@ -1013,9 +1013,9 @@ the top of the source code describe the differences in detail.
 
 Jeffrey J. Kosowsky
 
-Based on ideas and features of backuppc-fuse.pl by Stephen Day, and its successor backuppcfs.pl
-by Pieter Wuille, with contributions by Craig Barratt, Orion Poplawski and Paul Fox. The source
-code contains detailed credits.
+Based on the idea and many of the core features of backuppc-fuse.pl by Stephen Day, and its
+successor backuppcfs.pl by Pieter Wuille, with contributions by Craig Barratt, Orion Poplawski and
+Paul Fox. The source code contains detailed credits.
 
 =head1 COPYRIGHT AND LICENSE
 

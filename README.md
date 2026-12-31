@@ -243,9 +243,9 @@ FUSE or the systemd instance of the current user is not available.
 
 ## Credits
 
-This is a brand new implementation, but the idea and many of the features come from the developers
-of the original `backuppc-fuse.pl` and its successor `backuppcfs.pl`: Stephen Day, Pieter Wuille,
-Craig Barratt, Orion Poplawski and Paul Fox. Craig Barratt is also the author of BackupPC.
+This is a brand new implementation, but the idea and many of the core features come from the
+developers of the original `backuppc-fuse.pl` and its successor `backuppcfs.pl`: Stephen Day, Pieter
+Wuille, Craig Barratt, Orion Poplawski and Paul Fox. Craig Barratt is also the author of BackupPC.
 
 Other contributors:
 
