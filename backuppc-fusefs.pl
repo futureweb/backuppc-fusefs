@@ -28,7 +28,7 @@
 #------------------------------------------------------------------------------------------
 # DIFFERENCES FROM BACKUPPCFS.PL
 #
-# Compared to backuppcfs.pl, this is a complete rewrite, with the following benefits and new
+# This is a new program, inspired by backuppcfs.pl, with the following benefits and new
 # functionality.
 #
 # Performance

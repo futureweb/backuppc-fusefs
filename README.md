@@ -194,7 +194,7 @@ sudo rm /etc/systemd/system/backuppc-fusefs.service
 
 ## Differences from backuppcfs.pl
 
-This is a complete rewrite of `backuppcfs.pl`. Hosts are now located in `MOUNTPOINT/all` instead of
+This is a new program, inspired by `backuppcfs.pl`. Hosts are located in `MOUNTPOINT/all` instead of
 `MOUNTPOINT`, and the symlinks named after the start time of a backup in `MOUNTPOINT/all-by-time`.
 
 Elapsed time in seconds for a directory tree of about 161,000 files and directories in a full

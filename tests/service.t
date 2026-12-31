@@ -111,7 +111,8 @@ subtest 'restart after a crash' => sub {
 };
 
 subtest 'unmount by the user' => sub {
-    is(system('fusermount', '-u', $Mount), 0, 'unmounted');
+    # The filesystem can be busy for a moment if another process examines it.
+    ok(wait_until(sub { system("fusermount -u '$Mount' 2>/dev/null") == 0 }), 'unmounted');
     ok(wait_until(sub { property('ActiveState') eq 'inactive' }), 'the service has ended');
     is(property('Result'), 'success', 'result');
 };
