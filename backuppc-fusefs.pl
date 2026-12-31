@@ -310,7 +310,10 @@ The modification time of a host directory is the time of its latest completed ba
 a backup directory is the time at which the backup started.
 
 The filesystem can remain mounted while BackupPC is running. New hosts and backups appear within
-seconds, without remounting, and the symlinks to the latest and oldest backup are updated.
+seconds, without remounting, and the symlinks to the latest and oldest backup are updated. While
+BackupPC is changing a directory of an existing backup, accessing its files results in the error
+"Device or resource busy"; see L</LIMITATIONS>. Restore and compare backups while no backup of the
+host is in progress.
 
 If BackupPC replaces a backup under the same number, which can occur with partial backups, files
 have their new contents when they are next opened. The kernel can report the previous size,
@@ -2062,7 +2065,7 @@ sub is_empty_attrib
 #     into the preceding backup, from which files would appear to be missing. The file needFsck.del
 #     in the latter exists during this time.
 #
-# The checks compare modification times, and require additional time only in these cases.
+# The checks compare modification times. Most of them are required only in these cases.
 #------------------------------------------------------------------------------------------
 
 # Return true if the backup in progress has changed a directory, and the preceding backup has not

@@ -235,15 +235,15 @@ sub backups
         $host,
         map {
             {
-                type      => 'full',
-                noFill    => 0,
-                level     => 0,
-                compress  => COMPRESS,
-                mangle    => 1,
-                version   => '4.4.0',
+                type       => 'full',
+                noFill     => 0,
+                level      => 0,
+                compress   => COMPRESS,
+                mangle     => 1,
+                version    => '4.4.0',
                 xferMethod => 'rsync',
-                startTime => 1_700_000_000 + 86400 * $_->{num},
-                endTime   => 1_700_000_100 + 86400 * $_->{num},
+                startTime  => 1_700_000_000 + 86400 * $_->{num},
+                endTime    => 1_700_000_100 + 86400 * $_->{num},
                 %$_,
             }
         } @backups

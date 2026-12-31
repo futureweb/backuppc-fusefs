@@ -127,7 +127,9 @@ rsync -aHAXn --itemize-changes --exclude='*.log' --backup --suffix=.before-resto
     /mnt/backups/latest/myhost/home/user/project/ /home/user/project/
 ```
 
-The section RESTORING FILES of the manual contains further examples.
+Restore files while no backup of the host is in progress. Otherwise, files that BackupPC is
+changing can result in the error "Device or resource busy". The section RESTORING FILES of the
+manual contains further examples.
 
 Further options:
 
