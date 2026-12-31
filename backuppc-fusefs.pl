@@ -828,9 +828,9 @@ displayed as empty and a message is logged.
 
 =item *
 
-If the stored contents of a file are damaged or shorter than its recorded size, reading the file
-results in an I/O error at that point, and a message is logged. The checksum of compressed contents
-is verified when the end of the file is read. The MD5 checksum of the file is not.
+If the stored contents of a file are damaged, or if their length differs from the recorded size,
+reading the file results in an I/O error, and a message is logged. The checksum of compressed
+contents is verified when the end of the file is read. The MD5 checksum of the file is not.
 
 =item *
 
@@ -2308,7 +2308,7 @@ sub read_whole
     my $length = $zio->read(\my $data, MAX_LINK_DATA);
     my $rest   = $length > 0 ? $zio->read(\my $unused, 1) : 0;    # verifies the checksum
     $zio->close();
-    die("the stored contents are damaged\n") if ( $length < 0 || $rest < 0 );
+    die("the stored contents are damaged\n") if ( $length < 0 || $rest );
     return $length ? $data : '';
 }
 
@@ -2602,7 +2602,9 @@ sub fuse_open
 # The library returns fewer bytes than requested at the end of the contents, and also if the
 # contents are damaged. If this occurs before the recorded size is reached, the operation fails, as
 # applications would otherwise treat the file as complete. The checksum of compressed contents is
-# verified when the library is requested to read beyond their end.
+# verified when the library is requested to read beyond their end. If it returns more data instead,
+# the contents are damaged as well: a changed bit often causes the remaining data to be decompressed
+# to a longer sequence of wrong bytes, so that the end and the checksum are not reached.
 sub fuse_read
 {
     my($path, $size, $offset, $handle) = @_;
@@ -2618,8 +2620,9 @@ sub fuse_read
         my $length = $zio->read(\my $data, $want);
         my $end    = $handle->{position} + $length;
         my $rest   = $end == $handle->{size} ? $zio->read(\my $unused, 1) : 0;
-        $handle->{position} = $end + $rest;
-        if ( $length < 0 || $rest < 0 || ($length < $want && $end < $handle->{size}) ) {
+        $handle->{position} = $end;
+        if ( $length < 0 || $rest || $end > $handle->{size}
+            || ($length < $want && $end < $handle->{size}) ) {
             $zio->rewind();
             $handle->{position} = 0;
             log_error("the contents of $path are damaged or incomplete");
