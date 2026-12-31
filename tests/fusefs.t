@@ -9,12 +9,14 @@ use strict;
 use warnings;
 
 use Digest::MD5 qw(md5_hex);
-use Errno qw(EACCES EIO EMFILE ENODATA ENOENT EROFS ESTALE);
+use Errno qw(EACCES EBUSY EIO EMFILE ENODATA ENOENT EROFS ESTALE);
 use Fcntl qw(:mode);
+use File::Find qw(finddepth);
 use File::Path qw(remove_tree);
 use FindBin;
 use POSIX qw(strftime);
 use Test::More;
+use Time::HiRes qw(sleep);
 
 use lib "$FindBin::Bin/lib";
 
@@ -174,6 +176,11 @@ SampleBackups::store($Bpc, 'special', $_, {
             linked   => SampleBackups::file("$_\n", nlinks => 2, inode => 7),
             lost     => SampleBackups::file('', nlinks => 2, inode => 70_000),
             checksum => $Checksum,
+            longer   => SampleBackups::file("longer than recorded\n", size => 6),
+            zero     => SampleBackups::file("not empty\n", size => 0),
+            late     => SampleBackups::file("late\n", mtime => 2**32 + 7),
+            labeled  => SampleBackups::file("labeled\n",
+                xattr => {'user.backuppc.md5' => 'stored', 'security.selinux' => 'label'}),
         },
         '/damaged'        => {notes => SampleBackups::file("damaged $_\n")},
         '/invalid'        => {notes => SampleBackups::file("invalid $_\n")},
@@ -270,6 +277,7 @@ SampleBackups::store_v3($Bpc, 'old', 0, '/', {
         link   => {type => BPC_FTYPE_SYMLINK, data => 'fstab'},
         wrong  => {type => BPC_FTYPE_SYMLINK, data => 'fstab'},
         hard   => {type => BPC_FTYPE_HARDLINK, data => 'etc/fstab'},
+        dot    => {type => BPC_FTYPE_HARDLINK, data => './etc/fstab'},
         broken => {type => BPC_FTYPE_HARDLINK, data => 'etc/none'},
         loop   => {type => BPC_FTYPE_HARDLINK, data => 'etc/loop'},
     },
@@ -322,14 +330,16 @@ sub attributes
     };
 }
 
-# Open a file. If the program requests a refresh of the attributes, repeat the operation, as the
-# kernel does.
+# Open a file. If the program requests a refresh of the attributes, request them and repeat the
+# operation, as the kernel does.
 sub open_file
 {
     my($path) = @_;
 
     my @result = $Fuse{open}->($path, 0, {});
-    return $result[0] == -ESTALE() ? $Fuse{open}->($path, 0, {}) : @result;
+    return @result if ( $result[0] != -ESTALE() );
+    attributes($path);
+    return $Fuse{open}->($path, 0, {});
 }
 
 sub contents
@@ -540,8 +550,8 @@ subtest 'hardlinks' => sub {
 
 subtest 'BackupPC 3' => sub {
     my $etc = '/all/old/0/etc';
-    is(names($etc), 'broken fstab hard link loop wrong', 'full backup');
-    is(names('/all/old/1/etc'), 'broken fstab hard link loop wrong',
+    is(names($etc), 'broken dot fstab hard link loop wrong', 'full backup');
+    is(names('/all/old/1/etc'), 'broken dot fstab hard link loop wrong',
         'incremental backup');
     is(contents("$etc/fstab"), "old\n", 'contents');
     is(contents('/all/old/1/etc/fstab'), "changed\n", 'changed contents');
@@ -555,6 +565,7 @@ subtest 'BackupPC 3' => sub {
     is($found->{size},    4,                         'size of the target');
     is($hard->[2][1],     $found->{inode},           'consistent inode number');
     is(contents("$etc/hard"), "old\n",               'contents of the target');
+    is(contents("$etc/dot"),  "old\n",               'target that starts with a dot');
     is(contents('/all/old/1/etc/hard'), "changed\n", 'target in the incremental backup');
     my $text = messages(sub {
         is(attributes("$etc/broken")->{error}, -EIO(), 'hardlink without a target');
@@ -851,20 +862,283 @@ subtest 'list of files is replaced' => sub {
 };
 
 subtest 'refreshed attributes' => sub {
-    my $notes = '/all/alpha/4/home/notes';
+    my $home  = '/all/refreshed/0/home';
+    my $store = sub {
+        my($text) = @_;
+        unlink(glob("$Top/pc/refreshed/0/fhome/attrib*"));
+        my %files = map { $_ => SampleBackups::file("$_\n") } 1 .. 1200;
+        SampleBackups::store($Bpc, 'refreshed', 0, {
+            ''   => {'' => {home => SampleBackups::directory()}},
+            home => {'' => {notes => SampleBackups::file($text), %files}},
+        });
+        SampleBackups::backups($Bpc, 'refreshed', {num => 0, endTime => length($text)});
+        next_check();
+    };
     my $status = sub {
-        my($status, $handle) = $Fuse{open}->($notes, 0, {});
-        $Fuse{release}->($notes, 0, $handle) if ( !$status );
+        my($name) = @_;
+        my($status, $handle) = $Fuse{open}->("$home/$name", 0, {});
+        $Fuse{release}->("$home/$name", 0, $handle) if ( !$status );
         return $status;
     };
-    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3], {num => 4, endTime => 5});
-    next_check();
+    $store->("first\n");
+    add_host('refreshed');
+    is($status->('notes'), 0, 'unchanged backup');
+    $store->("changed\n");
+    is($status->('notes'), -ESTALE(), 'changed backup');
+    is(scalar(grep { $status->($_) != -ESTALE() } 1 .. 1200), 0, 'many other files are opened');
+    attributes("$home/notes");
+    is($status->('notes'), 0, 'second attempt');
+    $store->("changed again\n");
+    is($status->('notes'), -ESTALE(), 'changed again within a short time');
+    $Elapsed += 302;
+    is($status->('notes'), 0, 'attributes have expired');
+};
+
+# Host "flux": BackupPC changes the backups while they are accessed. The directory "home" contains
+# the file "notes" and the subdirectory "sub".
+my $Busy = 'error ' . -EBUSY();
+my @Incr = (type => 'incr', noFill => 1, level => 1);
+
+# Replace the attributes of directories in a backup, see SampleBackups::store(). The modification
+# times of consecutive changes differ.
+sub change_backup
+{
+    my($num, $shares) = @_;
+
+    sleep(0.02);
+    foreach my $share ( keys(%$shares) ) {
+        foreach my $path ( keys(%{$shares->{$share}}) ) {
+            unlink(glob("$Top/pc/flux/$num/" . stored_location($share, $path) . '/attrib*'));
+        }
+    }
+    SampleBackups::store($Bpc, 'flux', $num, $shares);
+    sleep(0.02);
+    discard_cache();
     $Elapsed += 10;
-    is($status->(), -ESTALE(), 'changed backup');
-    is($status->(), 0,         'second attempt');
-    is((open_file('/all/alpha/0/etc/fstab'))[0], 0, 'unchanged backup');
-    $Elapsed += 301;
-    is($status->(), 0, 'attributes have expired');
+    return;
+}
+
+# Replace the list of backups.
+sub change_list
+{
+    my(@backups) = @_;
+
+    sleep(0.02);
+    SampleBackups::backups($Bpc, 'flux', @backups);
+    sleep(0.02);
+    next_check();
+    return;
+}
+
+# Start a backup: backup 1 becomes the one in progress, and its contents are older than its start.
+sub start_backup
+{
+    my $old = CORE::time() - 1000;
+    finddepth(sub { utime($old, $old, $_) or die("Can't change the time of $_: $!\n") },
+        "$Top/pc/flux/1");
+    change_list({num => 0, @Incr}, {num => 1, type => 'active', startTime => CORE::time()});
+    return;
+}
+
+# Return the attributes of the directory "home" with the specified contents of "notes".
+sub flux_home
+{
+    my($text, @other) = @_;
+    my %files = (notes => SampleBackups::file($text), sub => SampleBackups::directory(), @other);
+    return {home => {'' => \%files}};
+}
+
+# Prepare backup 0, which consists of differences, and backup 1.
+sub create_flux
+{
+    remove_tree("$Top/pc/flux");
+    SampleBackups::store($Bpc, 'flux', 1, {
+        ''   => {'' => {home => SampleBackups::directory()}},
+        home => {'/sub' => {inner => SampleBackups::file("inner\n")}},
+    });
+    SampleBackups::store($Bpc, 'flux', 1, flux_home("1\n"));
+    mkdir("$Top/pc/flux/0") or die("Can't create backup 0: $!\n");
+    change_list({num => 0, @Incr}, {num => 1});
+    return;
+}
+sub notes { return contents("/all/flux/$_[0]/home/notes") }
+
+add_host('flux');
+
+subtest 'directory changed by a backup in progress' => sub {
+    my $home = '/all/flux/0/home';
+    create_flux();
+    start_backup();
+    is(notes(0), "1\n", 'not changed yet');
+    change_backup(1, flux_home("2\n"));
+    my $text = messages(sub { is(names($home), $Busy, 'changed directory') });
+    like($text, qr/BackupPC is changing backup 0 of flux/, 'message');
+    is(attributes("$home/notes")->{error}, -EBUSY(), 'changed file');
+    is(attributes("$home/none")->{error},  -EBUSY(), 'name that is not known to exist');
+    is(names("$home/sub"), 'inner', 'subdirectory');
+    is(notes(1), "2\n", 'backup in progress');
+    is(names('/versions/flux/home'), '', 'not included in /versions');
+
+    SampleBackups::store($Bpc, 'flux', 0, {home => {'' => {notes => SampleBackups::file("1\n")}}});
+    is(names($home), $Busy, 'cached');
+    $Elapsed += 10;
+    is(notes(0), "1\n", 'the previous attributes are available');
+    is(names($home), 'notes sub', 'complete directory');
+    is(names('/versions/flux/home/notes'), date(0), 'included in /versions');
+
+    change_backup(1, flux_home("3\n"));
+    is(names($home), $Busy, 'changed again');
+    change_list({num => 0, @Incr}, {num => 1});
+    is(notes(0), "1\n", 'the backup has been completed');
+};
+
+subtest 'attributes moved while a directory is read' => sub {
+    create_flux();
+    start_backup();
+    names('/all/flux/0');
+    my $move = sub {
+        change_backup(1, flux_home("2\n"));
+        SampleBackups::store($Bpc, 'flux', 0, {
+            home => {'' => {notes => SampleBackups::file("1\n")}},
+        });
+    };
+    is(during('read_attributes', $move, sub { notes(0) }), "1\n", 'after the backup in progress');
+    is(notes(1), "2\n", 'backup in progress');
+};
+
+subtest 'directory deleted during a backup' => sub {
+    create_flux();
+    my $home = "$Top/pc/flux/1/fhome";
+    remove_tree("$home/fsub");
+    start_backup();
+    is(names('/all/flux/0/home/sub'), '', 'empty directory that does not exist on disk');
+
+    # The directory is removed on disk before the attributes of its parent directory are updated.
+    create_flux();
+    start_backup();
+    remove_tree("$home/fsub");
+    discard_cache();
+    is(names('/all/flux/0/home/sub'), $Busy, 'deleted directory');
+    change_backup(1, {home => {'' => {notes => SampleBackups::file("1\n")}}});
+    change_backup(0, {home => {'' => {sub => SampleBackups::directory()}}});
+    is(names('/all/flux/0/home'),     'notes sub', 'parent directory');
+    is(names('/all/flux/0/home/sub'), $Busy,       'its attributes are not complete yet');
+    change_backup(0, {home => {'/sub' => {inner => SampleBackups::file("inner\n")}}});
+    change_list({num => 0, @Incr}, {num => 1});
+    is(names('/all/flux/0/home/sub'), 'inner', 'the backup has been completed');
+};
+
+subtest 'hardlink changed by a backup in progress' => sub {
+    my %link  = (nlinks => 2, inode => 7);
+    my @entry = (one => SampleBackups::file('', %link));
+    my $store = sub {
+        my($num, $text) = @_;
+        sleep(0.02);
+        SampleBackups::store_inode('flux', $num, 7, SampleBackups::file($text, %link));
+        discard_cache();
+        $Elapsed += 10;
+    };
+    create_flux();
+    change_backup(1, flux_home("1\n", @entry));
+    $store->(1, "old\n");
+    start_backup();
+    is(contents('/all/flux/0/home/one'), "old\n", 'not changed yet');
+    $store->(1, "new\n");
+    is(attributes('/all/flux/0/home/one')->{error}, -EBUSY(), 'changed');
+    is(names('/all/flux/0/home'), 'notes one sub', 'the directory is not affected');
+    is(notes(0), "1\n", 'other file');
+    $store->(0, "old\n");
+    is(contents('/all/flux/0/home/one'), "old\n", 'the previous attributes are available');
+    is(contents('/all/flux/1/home/one'), "new\n", 'backup in progress');
+
+    # The attributes of the inode are stored after the entry of the file.
+    my $two = SampleBackups::file('', nlinks => 2, inode => 70_000);
+    change_backup($_, flux_home("1\n", two => {%$two})) foreach ( 1, 0 );
+    messages(sub {
+        is(attributes("/all/flux/$_/home/two")->{error}, -EBUSY(), "no attributes yet, backup $_")
+          foreach ( 0, 1 );
+    });
+    change_list({num => 0, @Incr}, {num => 1});
+    is(attributes("/all/flux/$_/home/two")->{error} // 0, 0, "missing attributes, backup $_")
+      foreach ( 0, 1 );
+    messages(sub {
+        is(contents('/all/flux/0/home/two'), 'error ' . -EIO(), 'contents without attributes');
+    });
+};
+
+subtest 'backup merged into the preceding one' => sub {
+    my $home = "$Top/pc/flux/1/fhome";
+    my @list = ({num => 0, @Incr}, {num => 1, @Incr}, {num => 2});
+    create_flux();
+    SampleBackups::store($Bpc, 'flux', 2, {'' => {'' => {home => SampleBackups::directory()}}});
+    SampleBackups::store($Bpc, 'flux', 2, flux_home("3\n"));
+    change_backup(1, {home => {'' => {notes => SampleBackups::file("2\n")}}});
+    change_list(@list);
+    is(notes($_), "2\n", "backup $_ before the deletion") foreach ( 0, 1 );
+
+    mkdir("$Top/pc/flux/0/refCnt") or die("Can't create a directory: $!\n");
+    SampleBackups::write_text("$Top/pc/flux/0/refCnt/needFsck.del", '');
+    sleep(0.02);
+    discard_cache();
+    is(notes(0), "2\n", 'directory that has not been merged yet');
+    unlink(glob("$home/attrib*")) or die("Can't remove the attributes: $!\n");
+    discard_cache();
+    utime(time, time, $home) or die("Can't change the time of $home: $!\n");
+    messages(sub {
+        is(names("/all/flux/$_/home"), $Busy, "backup $_ during the merge") foreach ( 0, 1 );
+    });
+    SampleBackups::store($Bpc, 'flux', 0, {home => {'' => {notes => SampleBackups::file("2\n")}}});
+    my($attrib) = glob("$Top/pc/flux/0/fhome/attrib*");
+    utime(time, time + 1, $attrib) or die("Can't change the time of $attrib: $!\n");
+    $Elapsed += 10;
+    is(notes(0), "2\n", 'merged');
+    messages(sub { is(names('/all/flux/1/home'), $Busy, 'deleted backup') });
+    change_list(@list[0, 2]);
+    is(notes(0), "2\n", 'the deletion is complete');
+    is(notes(2), "3\n", 'next backup');
+};
+
+subtest 'deletion without a merge' => sub {
+    my $home  = "$Top/pc/flux/1/fhome";
+    my $clear = sub {
+        unlink(glob("$home/attrib*")) or die("Can't remove the attributes: $!\n");
+        utime(time, time, $home) or die("Can't change the time of $home: $!\n");
+        discard_cache();
+    };
+    my $list = sub { my $names; messages(sub { $names = names('/all/flux/1/home') }); $names };
+
+    # Backup 1 is stored in full.
+    create_flux();
+    change_list({num => 1}, {num => 2});
+    is($list->(), 'notes sub', 'before the deletion');
+    $clear->();
+    is($list->(), $Busy, 'not displayed as empty');
+    $Elapsed += 3601;
+    is($list->(), '', 'changed a long time ago');
+
+    # Backup 1 consists of differences.
+    SampleBackups::store($Bpc, 'flux', 2, {'' => {'' => {home => SampleBackups::directory()}}});
+    change_backup(2, flux_home("2\n"));
+    change_backup(1, flux_home("1\n"));
+    change_list({num => 1, @Incr}, {num => 2});
+    is(notes(1), "1\n", 'differences before the deletion');
+    $clear->();
+    is($list->(), $Busy, 'the contents of the next backup are not displayed');
+    remove_tree($home);
+    utime(time, time, "$Top/pc/flux/1") or die("Can't change a time: $!\n");
+    $Elapsed += 10;
+    is($list->(), $Busy, 'directory removed');
+    remove_tree("$Top/pc/flux/1");
+    $Elapsed += 10;
+    is($list->(), $Busy, 'whole backup removed');
+};
+
+subtest 'copy of the latest backup' => sub {
+    my %time = (startTime => 1_700_000_000, endTime => 1_700_000_100);
+    change_list({num => 1}, {num => 2, startTime => $time{startTime}});
+    is(target('/latest/flux'), '../all/flux/2', 'two backups');
+    change_list({num => 1, %time}, {num => 2, %time});
+    is(target('/latest/flux'), '../all/flux/1', 'the copy for the next backup is ignored');
 };
 
 subtest 'unreadable list of hosts' => sub {
@@ -891,6 +1165,10 @@ subtest 'missing list of shares' => sub {
     });
     like($text, qr/the list of shares is missing from backup $_ of damaged/, "message, backup $_")
       foreach ( 1, 2 );
+};
+
+subtest 'time after January 2038' => sub {
+    is_deeply(attributes('/all/special/1/home/late')->{mtime}, [2**32 + 7, 0], 'not truncated');
 };
 
 subtest 'unreadable list of backups' => sub {
@@ -1005,6 +1283,11 @@ subtest 'damaged contents' => sub {
         is(contents("$home/notes"), 'error ' . -EIO(), 'file that cannot be opened');
     });
     is(target("$home/target"), 'target', 'intact symlink');
+    messages(sub {
+        is(contents("$home/longer"), -EIO(), 'contents that are longer than recorded');
+        is(contents("$home/longer", 6), -EIO(), 'the same, read up to the recorded size');
+        is(contents("$home/zero"), 'error ' . -EIO(), 'contents of a file with the size 0');
+    });
     is(contents("$home/intact", 10, $Long{intact}{size}), '', 'read at the end of an intact file');
 };
 
@@ -1051,6 +1334,12 @@ subtest 'extended attributes' => sub {
     is($md5->('/latest/alpha'),                -ENODATA(),             'virtual symlink');
     is($md5->('/all/special/1/home/lost'),     -ENODATA(),             'missing attributes');
     is_deeply([$Fuse{listxattr}->('/all/alpha/0/etc/fstab')], [0], 'not listed');
+    is($md5->('/all/special/1/home/labeled'), 'stored', 'stored attribute with the same name');
+    is_deeply(
+        [$Fuse{listxattr}->('/all/special/1/home/labeled')],
+        [has_selinux() ? () : 'security.selinux', 'user.backuppc.md5', 0],
+        'SELinux label is listed only if the kernel does not replace it',
+    );
 
     is_deeply([$Fuse{listxattr}->('/all/special/1/home/acl')], ['system.posix_acl_access', 0],
         'converted ACL listed instead of the stored one');
@@ -1170,6 +1459,8 @@ subtest 'ACL masks' => sub {
             "mask $mask",
         );
     }
+    my $setgid = kernel_acls({mode => oct('2000'), xattr => {'user.rsync.%aacl' => $stored}});
+    is((unpack('V (vvV)*', $setgid->{'system.posix_acl_access'}))[10], 16, 'mask with setgid bit');
     my $default = pack('V*', 7, 5, 4, 0, 2001, 0x80000007);
     my $acls    = kernel_acls({mode => oct('777'), xattr => {'user.rsync.%dacl' => $default}});
     my(undef, @acl) = unpack('V (vvV)*', $acls->{'system.posix_acl_default'});
