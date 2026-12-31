@@ -799,6 +799,20 @@ subtest 'list of backups is replaced' => sub {
     }
     like(names('/all/alpha'), qr/^0 1 /, 'the program waits for the new list');
     waitpid($child, 0);
+
+    # The replacement is never completed. A wait would delay all requests.
+    rename($list, "$list.old") or die("Can't rename $list: $!\n");
+    my $access = sub {
+        next_check();
+        my $start = Time::HiRes::time();
+        messages(sub { is(names('/all/alpha'), 'error ' . -EIO(), 'incomplete list') });
+        return Time::HiRes::time() - $start;
+    };
+    cmp_ok($access->(), '>=', 1, 'the program waits');
+    cmp_ok($access->(), '<',  1, 'the program waits only once');
+    rename("$list.old", $list) or die("Can't rename $list.old: $!\n");
+    next_check();
+    like(names('/all/alpha'), qr/^0 1 /, 'accessible again');
 };
 
 subtest 'backup is renamed' => sub {
@@ -1087,6 +1101,9 @@ subtest 'backup merged into the preceding one' => sub {
     messages(sub {
         is(names("/all/flux/$_/home"), $Busy, "backup $_ during the merge") foreach ( 0, 1 );
     });
+    unlink(glob("$Top/pc/flux/1/attrib*")) or die("Can't remove the list of shares: $!\n");
+    discard_cache();
+    is(names('/all/flux/0'), 'home', 'list of shares during the merge');
     SampleBackups::store($Bpc, 'flux', 0, {home => {'' => {notes => SampleBackups::file("2\n")}}});
     my($attrib) = glob("$Top/pc/flux/0/fhome/attrib*");
     utime(time, time + 1, $attrib) or die("Can't change the time of $attrib: $!\n");
@@ -1141,6 +1158,12 @@ subtest 'missing backup' => sub {
     change_list({num => 0, @Incr}, {num => 1, @Incr}, {num => 2});
     is(notes(0), "1\n", 'complete');
     rename("$Top/pc/flux/1", "$Top/pc/flux/moved") or die("Can't rename backup 1: $!\n");
+    utime(time, time, "$Top/pc/flux") or die("Can't change a time: $!\n");
+    discard_cache();
+    messages(sub {
+        is(names("/all/flux/$_"), $Busy, "backup $_, possibly deleted") foreach ( 0, 1 );
+    });
+    $Elapsed += 11;
     discard_cache();
     my $text = messages(sub {
         is(names("/all/flux/$_"), 'error ' . -EIO(), "backup $_") foreach ( 0, 1 );

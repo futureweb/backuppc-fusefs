@@ -180,6 +180,14 @@ subtest 'restore with rsync' => sub {
       if ( !grep { -x "$_/rsync" } split(/:/, $ENV{PATH}) );
     my $target  = "$Copy/restore";
     my @command = ('rsync', '-aHAX', '--no-owner', '--no-group', '--itemize-changes');
+
+    # If SELinux is active, rsync cannot remove the label from the restored files. Versions before
+    # 3.2.3 do not support this option or terminate with an error.
+    my($major, $minor, $patch) = `rsync --version` =~ /version v?(\d+)\.(\d+)\.(\d+)/
+      or die("Can't determine the version of rsync\n");
+    push(@command, '--filter=-x security.selinux')
+      if ( $major * 10_000 + $minor * 100 + $patch >= 30_203 );
+
     my $restore = sub {
         open(my $rsync, '-|', @command, @_, "$Data/data/", "$target/")
           or die("Can't run rsync: $!\n");

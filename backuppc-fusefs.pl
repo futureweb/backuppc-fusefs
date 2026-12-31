@@ -153,7 +153,13 @@
 #                        program is terminated. The IDs of users and groups in the ACLs of tar
 #                        backups are looked up only once. Directories no longer appear empty if
 #                        BackupPC replaces their list of files at the same time, or if an
-#                        interrupted backup has left a temporary file.
+#                        interrupted backup has left a temporary file. Directories that
+#                        BackupPC is changing during a backup or deletion result in the error
+#                        "Device or resource busy" instead of wrong contents. Missing backups
+#                        and contents that are longer than recorded result in an I/O error.
+#                        Files of a backup that has just changed can be opened by many
+#                        processes at the same time. Corrected times after January 2038 and the
+#                        restoration of files on systems with SELinux.
 #   0.9.3   2026-12-30   Added /versions-attributes, which lists the changes of the owner,
 #                        permissions and extended attributes of each file. Damaged or
 #                        incomplete files, attributes and hardlinks, and unreadable
@@ -481,7 +487,8 @@ effect with B<-n>.
 If SELinux is active on the system on which the backups are mounted, the labels stored in the backup
 are not listed, because the kernel replaces them by the label of the mounted filesystem. Add the
 option B<--filter='-x security.selinux'> to B<rsync -X>, and use L<restorecon(8)> to assign the
-labels to the restored files.
+labels to the restored files. This option requires rsync 3.2.3 or later. Earlier versions reject it
+or terminate with an error.
 
 =item *
 
@@ -1020,6 +1027,12 @@ or use another backup. See L</LIMITATIONS>.
 The stored data are damaged or cannot be read. The log contains the affected file. An intact copy
 may be available in another backup; see L</FILE VERSIONS>.
 
+=item An I/O error for a backup
+
+The log contains the reason. If the directory of a backup does not exist, although it is in the list
+of backups, earlier backups that are stored as differences from it are not accessible either.
+Backups that do not depend on it are not affected.
+
 =back
 
 =head1 COMPATIBILITY
@@ -1114,6 +1127,7 @@ use constant {
     WAIT_INTERVAL  => 0.1,          # seconds between these attempts
     RETRY_TIME     => 10,           # seconds until an incomplete directory is reloaded
     MERGE_TIME     => 2,            # seconds in which BackupPC normally merges a directory
+    UPDATE_TIME    => 10,           # seconds in which BackupPC updates the list after a deletion
     REMOVAL_TIME   => 3600,         # seconds for which a change can indicate a removed directory
     MAX_REPORTED   => 4000,         # maximum number of files with remembered attributes
     MAX_HARDLINKS  => 10,           # maximum length of a chain of BackupPC 3 hardlinks
@@ -1255,6 +1269,7 @@ sub remember
 #   location    Directory on disk that contains the backups
 #   signature   Version of the 'backups' file that is in use
 #   checked     Time of the last check of the file
+#   waited      Number of times the program has waited for a complete file
 #   generation  Number of times the file has been read
 #   error       Error code if the file cannot be read, and 0 otherwise
 #   backups     Records of all backups, in the order of their numbers. The following keys are
@@ -1299,6 +1314,7 @@ sub host_state
         location   => $Bpc->TopDir() . "/pc/$host",
         signature  => '',
         checked    => 0,
+        waited     => 0,
         generation => 0,
     };
     my $now = time;
@@ -1373,19 +1389,22 @@ sub update_backups
 
 # Return the signature and the records of the backup list of a host. BackupPC replaces the list by
 # renaming the old and then the new file. If the list is missing or changes in the meantime, read it
-# again.
+# again. If this continues for too long, do not wait again until a complete list has been read, as
+# every wait delays all requests.
 sub read_backup_list
 {
     my($state) = @_;
     my $file = "$state->{location}/backups";
     local $_;    # BackupInfoRead() modifies it
 
-    for ( my $attempt = 1 ; ; $attempt++ ) {
+    while ( 1 ) {
         my $signature = file_signature($file);
         my @backups   = $Bpc->BackupInfoRead($state->{host});
         my $is_stable = $signature eq file_signature($file)
           && ($signature ne 'missing' || !-e "$file.old");
-        return ($signature, @backups) if ( $is_stable || $attempt >= WAIT_ATTEMPTS );
+        $state->{waited} = 0 if ( $is_stable );
+        return ($signature, @backups) if ( $is_stable || $state->{waited} >= WAIT_ATTEMPTS );
+        $state->{waited}++;
         select(undef, undef, undef, WAIT_INTERVAL);
     }
 }
@@ -1666,9 +1685,11 @@ sub stored_files
     my $filled   = $first;
     $filled++ while ( $filled < $#$backups && $backups->[$filled]{noFill} );
 
-    my $stored = read_attributes($backups->[$filled], $location);
-    my $base   = $stored || missing_attributes($state, $backups->[$filled], $location);
-    my(@differences, $is_uncertain);    # the former are pairs of an index and attributes
+    my $stored  = read_attributes($backups->[$filled], $location);
+    my @sources = (    # pairs of the index of a backup and attributes
+        [$filled, $stored || missing_attributes($state, $backups->[$filled], $location)]
+    );
+    my $is_uncertain;
     for ( my $i = $filled - 1 ; $i >= $first ; $i-- ) {
         # Check the move of attributes after reading its source, and before reading its destination.
         $is_uncertain = $i == $state->{receiving}
@@ -1676,32 +1697,45 @@ sub stored_files
           : defined($stored) && !$stored && is_merging($state, $i, $location);
         last if ( $is_uncertain );
         $stored = read_attributes($backups->[$i], $location) or next;
-        push(@differences, [$i, $stored]);
+        push(@sources, [$i, $stored]);
     }
     $is_uncertain ||= !$stored && is_being_deleted($state, $backup, $location);
-    my %status = $is_uncertain ? (uncertain => 1, expires => time + RETRY_TIME) : ();
+
+    my $files = combine_attributes($state, $first, \@sources);
+    $files->{parts} = [map { $_->[1] } @sources];
+    @{$files}{qw(uncertain expires)} = (1, time + RETRY_TIME) if ( $is_uncertain );
+    return $files;
+}
+
+# Combine the attributes of a filled backup with the differences of preceding backups, up to the
+# one with the index $first. $sources is a list of pairs of the index of a backup and its
+# attributes, in reverse chronological order. Return a hash with the keys entries, size and, if the
+# attributes of a hardlinked file are uncertain, expires.
+sub combine_attributes
+{
+    my($state, $first, $sources) = @_;
 
     # Most directories do not differ between backups, and share the same entries.
-    my @parts = ($base, map { $_->[1] } @differences);
-    return {entries => $base->{entries}, size => 1, parts => \@parts, %status}
-      if ( !@differences && !@{$base->{linked}} );
+    my $base = $sources->[0][1];
+    return {entries => $base->{entries}, size => 1} if ( @$sources == 1 && !@{$base->{linked}} );
 
-    my %entries = %{$base->{entries}};
-    my %linked  = map { $_ => $filled } @{$base->{linked}};    # name => index of the backup
-    foreach my $difference ( @differences ) {
-        my($i, $stored) = @$difference;
+    my(%entries, %linked);    # the latter: name => index of the backup
+    foreach my $source ( @$sources ) {
+        my($i, $stored) = @$source;
         my @names = keys(%{$stored->{entries}});
         delete(@entries{@{$stored->{deleted}}});
         delete(@linked{@{$stored->{deleted}}, @names});
         @entries{@names} = values(%{$stored->{entries}});
         $linked{$_} = $i foreach ( @{$stored->{linked}} );
     }
+
+    my %status;
     foreach my $name ( keys(%linked) ) {
         $entries{$name} = linked_entry($state, $entries{$name}, $first, $linked{$name});
         $status{expires} = time + RETRY_TIME if ( $entries{$name}{uncertain} );
     }
     my $size = 1 + keys(%linked) + int(keys(%entries) / NODE_LINKS);
-    return {entries => \%entries, size => $size, parts => \@parts, %status};
+    return {entries => \%entries, size => $size, %status};
 }
 
 # Return the location of a directory within a BackupPC 4 backup, relative to the directory of the
@@ -2075,14 +2109,18 @@ sub is_newly_deleted
 # BackupPC removes the attributes, moves subdirectories, and finally stores the merged attributes.
 # The last step is omitted if they have not changed. As it is not possible to observe this, the
 # merge is considered complete after MERGE_TIME if nothing has been moved.
+#
+# The list of shares rarely changes, and is not checked, because the top directory of a backup is
+# also modified for other reasons. If the list is missing, load_backup() reports an error.
 sub is_merging
 {
     my($state, $index, $location) = @_;
     my($receiving, $deleted) = @{$state->{backups}}[$index, $index + 1];
 
+    return 0 if ( $location eq '' );
     my $since   = deletion_time($state, $receiving) or return 0;
     my $changed = modification_time("$deleted->{location}/$location") || 0;
-    return 0 if ( $location eq '' || $changed < $since );
+    return 0 if ( $changed < $since );
     return 0 if ( attrib_time($receiving, $location, 'attrib') >= $changed );
     return time - $changed < MERGE_TIME
       || (modification_time("$receiving->{location}/$location") || 0) >= $changed;
@@ -2321,8 +2359,9 @@ sub load_backup
 }
 
 # Fail if a backup, or a later one on which it depends, is in the list but does not exist on disk.
-# Its contents would otherwise appear to be those of the next backup. This is not an error while the
-# backup is being deleted, if its attributes have been merged into the preceding one.
+# Its contents would otherwise appear to be those of the next backup. When BackupPC deletes a
+# backup, its directory is removed shortly before the list is updated. This does not affect the
+# preceding backup if the attributes have been merged into it.
 sub check_existence
 {
     my($state, $backup) = @_;
@@ -2334,6 +2373,8 @@ sub check_existence
             await_renaming($state, $source);
             my $is_merged = $i && deletion_time($state, $backups->[$i - 1]);
             if ( !$is_merged && !-d $source->{location} ) {
+                my $changed = modification_time($state->{location}) || 0;
+                fail_busy($state->{host}, $source) if ( time - $changed < UPDATE_TIME );
                 log_error(
                     "$source->{location} does not exist, although it is in the list of backups");
                 die({errno => EIO});
@@ -2936,7 +2977,7 @@ sub fuse_getattr
     return -ENOENT() if ( !$entry );
     my $backup = $dir->{backup};
     remember($Reported, $path, \attribute_version($entry), 1)
-      if ( $backup && !$backup->{isStable} && can_change($backup) );
+      if ( $backup && !$backup->{isStable} );
     return entry_stat($path, $entry, $dir);
 }
 
