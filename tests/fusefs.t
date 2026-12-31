@@ -79,7 +79,7 @@ sub discard_cache { return extend_hosts('') }
 # Sample data
 #
 #   0   full      Shares "/" and "/boot/firmware"
-#   1   full      The same data in a share named "home"
+#   1   full      Share "home", as in the following backups
 #   2   incr      Stored as differences from backup 3
 #   3   full      Latest completed backup
 #   4   partial
@@ -446,7 +446,7 @@ subtest 'symlinks' => sub {
 };
 
 subtest 'layout' => sub {
-    is(names('/'),    'all all-by-time latest oldest versions versions-metadata', 'top level');
+    is(names('/'), 'all all-by-time latest oldest versions versions-metadata', 'top level');
     is(names('/all/alpha'), '0 1 2 3 4 latest oldest', 'backups by number');
     is(names('/all-by-time/alpha'), join(' ', (map { date($_) } 0 .. 4), 'latest', 'oldest'),
         'backups by start time');

@@ -138,7 +138,7 @@
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
-#   0.9.4   2026-12-30   Renamed /versions-attributes to /versions-metadata. The symlinks named
+#   0.9.4   2026-12-31   Renamed /versions-attributes to /versions-metadata. The symlinks named
 #                        after the start time of a backup are now in /all-by-time instead of
 #                        /all. Added the mount option nofail, and documented mounting by means
 #                        of /etc/fstab. Added an optional systemd service. Setuid programs and
@@ -446,6 +446,9 @@ group IDs:
 
   sudo rsync -aHAX --numeric-ids /mnt/backups/latest/myhost/etc/ root@myhost:/etc/
 
+If rsync refuses to follow the symlink in F</latest>, specify the number of the backup instead; see
+L</TROUBLESHOOTING>.
+
 The following should be considered:
 
 =over 4
@@ -603,7 +606,9 @@ that does not match any host.
 
 Use the BackupPC data in the specified directory, for example a copy of the data on another disk
 or from another server. This is the directory that contains F<pc>, F<pool> and F<cpool>. By
-default, the location is determined by the BackupPC installation.
+default, the location is determined by the BackupPC installation. As the BackupPC libraries execute
+Perl code in the list of backups of each host (F<pc/HOST/backups>), specify only a directory from a
+trusted source.
 
 =item B<--config-dir> I<directory>
 
@@ -760,9 +765,10 @@ on request:
 This requires L<mount.fuse(8)>, which is part of the package fuse.
 
 The program is run by root, and executes the Perl code in the configuration file F<config.pl> of
-BackupPC. Any user who can modify this file, which normally includes user backuppc, can therefore
-execute commands as root. The systemd service that is distributed with this program avoids this,
-because it runs the program as user backuppc. See F<README.md> for instructions.
+BackupPC and in the lists of backups. Any user who can modify these files, which normally includes
+user backuppc, can therefore execute commands as root. The systemd service that is distributed with
+this program avoids this, because it runs the program as user backuppc. See F<README.md> for
+instructions.
 
 =head1 EXIT STATUS
 
@@ -1435,7 +1441,7 @@ sub is_selected
 #   share       Directory in a backup: true if it is the top directory of a share and has the
 #               attributes stored for the share
 #   damaged     Hardlinked file: true if its attributes are missing or unreadable
-#   history     Directory below /versions or /versions-metadata: the name of the latter
+#   history     Directory in one of the %Histories: the name of the history
 #   versions    The same: the corresponding path within a backup
 #   restricted  The same: true if it has the permissions of the backups
 #   rdev        Device file: the cached device number

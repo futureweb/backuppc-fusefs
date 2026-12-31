@@ -9,6 +9,7 @@
 use strict;
 use warnings;
 
+use Cwd qw(abs_path);
 use Errno qw(EIO EROFS);
 use Fcntl qw(:mode);
 use File::Temp qw(tempdir);
@@ -141,6 +142,22 @@ subtest 'invalid mount option' => sub {
 };
 
 mount_samples() or BAIL_OUT('the sample data cannot be mounted: ' . read_file("$Top/log/messages"));
+
+# The kernel resolves the symlinks, whose targets are relative.
+subtest 'access to a backup' => sub {
+    my $all   = abs_path("$Mount/all/alpha");
+    my $date  = readlink("$Mount/all-by-time/alpha/latest");
+    my @names = ($date, 'latest', 'oldest');
+    foreach my $path (
+        qw(all/alpha/latest all/alpha/oldest latest/alpha oldest/alpha),
+        map { "all-by-time/alpha/$_" } @names
+    ) {
+        is(abs_path("$Mount/$path"), "$all/0", $path);
+    }
+    foreach my $list ( qw(versions versions-metadata) ) {
+        is(abs_path("$Mount/$list/alpha/home/data/large/$date"), "$all/0/home/data/large", $list);
+    }
+};
 
 subtest 'copy' => sub {
     is(system('cp', '-a', "$Data/data", $Copy), 0, 'cp -a');

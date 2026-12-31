@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.9.4 (2026-12-30)
+## 0.9.4 (2026-12-31)
 
 - Renamed `/versions-attributes` to `/versions-metadata`, as opposed to `/versions`, which lists the
   changes of the contents.
 - The symlinks named after the start time of a backup are now in `/all-by-time/HOST` instead of
-  `/all/HOST`, which contains only the numbered backups, `latest` and `oldest`. Both directories
-  have the symlinks `latest` and `oldest`.
+  `/all/HOST`, which contains the numbered backups. Both directories have the symlinks `latest` and
+  `oldest`.
 - Added the mount option `nofail`, and documented how to mount the backups with `/etc/fstab`.
 - Added an optional systemd service, `systemd/backuppc-fusefs.service`.
 - The filesystem is also unmounted on systems without `fusermount` when the program is terminated.
@@ -30,6 +30,8 @@
 - An entry with an invalid ID in the ACL of a tar backup is left out.
 - Error messages start with the name of the program, and invalid options result in exit status 2.
   Documented the exit status in the manual.
+- Documented that the BackupPC libraries execute Perl code in the lists of backups, so that
+  `--topdir` requires data from a trusted source.
 - A stored ACL that is displayed as an ACL of the kernel can no longer be read under its original
   name, under which it is not listed either.
 

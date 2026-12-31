@@ -20,7 +20,10 @@ empty files named `LOCK`; see the section LIMITATIONS of the manual.
   and other extended attributes of each file and directory.
 - **Flexible restores with `rsync`:** select exactly what to restore, preview the changes, exclude
   files and keep the files that are replaced, directly from the command line.
-- **Direct access to the latest completed backup** of every host through `/latest`.
+- **Access by number or start time:** `/all` lists the backups of each host by number, and
+  `/all-by-time` by start time.
+- **Direct access to the latest and oldest completed backup** of every host through `/latest` and
+  `/oldest`.
 - **Fast directory traversal** with `find` and `du`.
 - **Automatic updates:** new hosts and backups appear within seconds, without remounting.
 - **Checksums without reading the files:** `user.backuppc.md5` contains the MD5 checksum of each
@@ -135,8 +138,9 @@ Mount the backups when the system starts, by means of an entry in `/etc/fstab`:
 /usr/local/bin/backuppc-fusefs.pl /mnt/backups fuse allow_other,nofail 0 0
 ```
 
-The program is then run by root, and executes the Perl code in the BackupPC configuration, which
-user `backuppc` can normally modify. To avoid this, run it as a [service](#service) instead.
+The program is then run by root, and executes the Perl code in the BackupPC configuration and in the
+lists of backups, which user `backuppc` can normally modify. To avoid this, run it as a
+[service](#service) instead.
 
 By default, only the user who mounts the filesystem can access it. This excludes root. To give
 access to others:
@@ -173,8 +177,11 @@ Root and the members of group `backuppc` have access. To change the mount point 
 ```
 [Service]
 Environment="MOUNTPOINT=/srv/backups"
-Environment="OPTIONS=-o allow_other --exclude-hosts test"
+Environment="OPTIONS=-G backuppc -m 750 -o allow_other --exclude-hosts test"
 ```
+
+The new options replace the default ones. Without `-G backuppc -m 750`, all users have access. A new
+mount point has to exist and belong to user `backuppc`; create it with `install -d` as above.
 
 Display the state and the messages of the service, or remove it:
 
