@@ -38,6 +38,16 @@ BEGIN {
 }
 sub next_check { $Elapsed += 2; return }
 
+# Replace the users of the system, and count the queries.
+my %Queries;
+BEGIN {
+    *CORE::GLOBAL::getpwnam = sub {
+        my($name) = @_;
+        $Queries{$name}++;
+        return $name eq 'known' ? 2001 : undef;
+    };
+}
+
 my $Top   = SampleBackups::create();
 my $Hosts = 'alpha changing damaged empty locked old overlap special unfinished';    # not "hidden"
 my $Bpc = SampleBackups::library($Top);
@@ -347,6 +357,8 @@ sub date { return strftime('%Y-%m-%dT%H:%M:%S', localtime(1_700_000_000 + 86400 
 subtest 'mount options' => sub {
     my %options = map { $_ => 1 } split(/,/, $Fuse{mountopts});
     ok($options{ro} && !$options{rw}, 'always read-only');
+    add_mount_options('rw,nofail');
+    unlike(mount_options(), qr/(^|,)(rw|nofail)(,|$)/, 'options of /etc/fstab ignored');
     ok(!$options{default_permissions}, 'default option disabled with no_');
     ok($options{'fsname=backuppc-fusefs'}, 'default filesystem name');
     add_mount_options('fsname=test');
@@ -414,7 +426,7 @@ subtest 'symlinks' => sub {
 };
 
 subtest 'layout' => sub {
-    is(names('/'),    'all latest oldest versions versions-attributes', 'top level');
+    is(names('/'),    'all latest oldest versions versions-metadata', 'top level');
     is(names('/all'), $Hosts, 'hosts without the excluded host');
     my @names = (0 .. 4, 'latest', 'oldest', map { date($_) } 0 .. 4);
     is(names('/all/alpha'), join(' ', sort(@names)), 'backups');
@@ -531,7 +543,7 @@ subtest 'versions' => sub {
     is(names('/versions/alpha/etc/gone'), date(0), 'deleted file');
 };
 
-subtest 'versions of attributes' => sub {
+subtest 'versions of metadata' => sub {
     my $acl = sub {
         my($mask) = @_;    # as stored by rsync, which transfers the mask of one file for several
         return {'user.rsync.%aacl' => pack('V*', 0x80, 4, $mask, 0x80, 2001, 0x80000007)};
@@ -547,7 +559,7 @@ subtest 'versions of attributes' => sub {
     );
     foreach my $num ( 0 .. $#steps ) {
         my $step = $steps[$num];
-        SampleBackups::store($Bpc, 'attributes', $num, {
+        SampleBackups::store($Bpc, 'metadata', $num, {
             ''   => {'' => {home => SampleBackups::directory()}},
             home => {
                 ''     => {
@@ -559,21 +571,21 @@ subtest 'versions of attributes' => sub {
             },
         });
     }
-    SampleBackups::backups($Bpc, 'attributes', map { {num => $_} } 0 .. $#steps);
-    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "attributes 0 a\n");
+    SampleBackups::backups($Bpc, 'metadata', map { {num => $_} } 0 .. $#steps);
+    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "metadata 0 a\n");
     next_check();
 
-    my $home  = '/versions-attributes/attributes/home';
+    my $home  = '/versions-metadata/metadata/home';
     my $dates = sub { return join(' ', map { date($_) } @_) };
     is(names("$home/file"),     $dates->(0, 2, 3, 4),     'permissions, owner and others');
     is(names("$home/acl"),      $dates->(0, 3),           'ACL removed, stored mask ignored');
     is(names("$home/sub"),      $dates->(0, 2) . ' same', 'directory and its contents');
     is(names("$home/sub/same"), $dates->(0),              'change of contents only');
-    is(names('/versions-attributes/attributes'), 'home',  'no versions of the root of a host');
-    is(target("$home/file/" . date(2)), '../../../../all/attributes/2/home/file', 'target');
+    is(names('/versions-metadata/metadata'), 'home',  'no versions of the root of a host');
+    is(target("$home/file/" . date(2)), '../../../../all/metadata/2/home/file', 'target');
     is(attributes("$home/sub")->{mode}, S_IFDIR | oct('700'), 'permissions of a private directory');
-    is(names('/versions/attributes/home/file'), $dates->(0, 1), 'versions of the contents');
-    is(names('/versions/attributes/home/sub'),  'same',         'without those of directories');
+    is(names('/versions/metadata/home/file'), $dates->(0, 1), 'versions of the contents');
+    is(names('/versions/metadata/home/sub'),  'same',         'without those of directories');
 };
 
 subtest 'permissions in /versions' => sub {
@@ -914,6 +926,8 @@ subtest 'extended attributes' => sub {
         [2, 1, 6, 0xFFFFFFFF, 2, 4, 1234, 4, 4, 0xFFFFFFFF, 16, 4, 0xFFFFFFFF, 32, 0, 0xFFFFFFFF],
         'ACL of a tar backup with a numeric ID',
     );
+    is($Fuse{getxattr}->('/all/special/1/home/acl', 'user.gtar.%aacl'), -ENODATA(),
+        'stored ACL unavailable under a name that is not listed');
 };
 
 # The BackupPC library can crash when it reads damaged attributes. The program must detect the
@@ -1027,6 +1041,15 @@ subtest 'ACL masks' => sub {
     my $acls    = kernel_acls({mode => oct('777'), xattr => {'user.rsync.%dacl' => $default}});
     my(undef, @acl) = unpack('V (vvV)*', $acls->{'system.posix_acl_default'});
     is($acl[10], 4, 'mask of a default ACL');
+};
+
+subtest 'names in ACLs' => sub {
+    my $text = "user::rw-\nuser:known:r--\nuser:unknown:r--\ngroup::r--\nother::---";
+    foreach my $attempt ( 1, 2 ) {
+        my @ids = map { $_->[0] == 2 ? $_->[2] : () } acl_from_text($text);
+        is("@ids", '2001', "ID of the user, unknown user left out, attempt $attempt");
+    }
+    is_deeply([@Queries{qw(known unknown)}], [1, 1], 'each name is looked up once');
 };
 
 subtest 'number of open files' => sub {

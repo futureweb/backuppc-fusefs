@@ -16,7 +16,7 @@ empty files named `LOCK`; see the section LIMITATIONS of the manual.
 
 - **File history:** `/versions` lists every distinct version of each file, including files that
   have since been deleted.
-- **Attribute history:** `/versions-attributes` lists every change of the owner, permissions, ACLs
+- **Metadata history:** `/versions-metadata` lists every change of the owner, permissions, ACLs
   and other extended attributes of each file and directory.
 - **Flexible restores with `rsync`:** select exactly what to restore, preview the changes, exclude
   files and keep the files that are replaced, directly from the command line.
@@ -51,7 +51,7 @@ MOUNTPOINT
 |           `-- fstab                          distinct versions of /etc/fstab
 |               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
 |               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
-`-- versions-attributes                        the same for changes of permissions etc.
+`-- versions-metadata                          the same for changes of permissions etc.
 ```
 
 ## Requirements
@@ -77,7 +77,7 @@ sudo install -m 755 backuppc-fusefs.pl /usr/local/bin/
 backuppc-fusefs.pl /mnt/backups                          # mount
 ls /mnt/backups/latest/myhost/etc                        # browse the latest backup
 ls -l /mnt/backups/versions/myhost/etc/fstab             # list all versions of a file
-ls -lL /mnt/backups/versions-attributes/myhost/etc/fstab # list all changes of its permissions
+ls -lL /mnt/backups/versions-metadata/myhost/etc/fstab   # list all changes of its permissions
 grep -l word /mnt/backups/versions/myhost/etc/fstab/*    # find the versions that contain a word
 cp -a /mnt/backups/latest/myhost/home/user/project /tmp  # restore a directory
 fusermount -u /mnt/backups                               # unmount
@@ -98,6 +98,12 @@ Further options:
 backuppc-fusefs.pl --hosts 'web*,mail' /mnt/backups      # include only some hosts
 backuppc-fusefs.pl --topdir /media/disk/backuppc --config-dir /media/disk/etc /mnt/backups
 getfattr -n user.backuppc.md5 /mnt/backups/latest/myhost/etc/fstab
+```
+
+Mount the backups when the system starts, by means of an entry in `/etc/fstab`:
+
+```
+/usr/local/bin/backuppc-fusefs.pl /mnt/backups fuse allow_other,nofail 0 0
 ```
 
 By default, only the user who mounts the filesystem can access it. This excludes root. To give

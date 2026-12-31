@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.4 (2026-12-30)
+
+- Renamed `/versions-attributes` to `/versions-metadata`, as opposed to `/versions`, which lists the
+  changes of the contents.
+- Added the mount option `nofail`, and documented how to mount the backups with `/etc/fstab`.
+- The filesystem is also unmounted on systems without `fusermount` when the program is terminated.
+  `fusermount3` or `umount` is used instead.
+- The IDs of users and groups in the ACLs of tar backups are looked up only once, because a slow
+  directory service could delay every access to the filesystem.
+- A stored ACL that is displayed as an ACL of the kernel can no longer be read under its original
+  name, under which it is not listed either.
+
 ## 0.9.3 (2026-12-30)
 
 Most of the following changes are based on a review and pull requests by Andreas (futureweb).

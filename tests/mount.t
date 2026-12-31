@@ -266,4 +266,24 @@ subtest 'signals' => sub {
     ok(has_ended(), 'the program ends when the file is closed');
 };
 
+# Only one command is available. It is imitated, because umount requires root.
+subtest 'unmount without fusermount' => sub {
+    my($fusermount) = grep { -x } map { "$_/fusermount" } split(/:/, $ENV{PATH});
+    foreach my $command ( qw(fusermount3 umount) ) {
+        my $dir = "$Copy/only-$command";
+        mkdir($dir) or die("Can't create $dir: $!\n");
+        SampleBackups::write_text("$dir/$command",
+            "#!/bin/sh\necho \"\$*\" > '$dir/arguments'\nexec '$fusermount' -u -z '$Mount'\n");
+        chmod(oct('755'), "$dir/$command") or die("Can't change the mode of $command: $!\n");
+        {
+            local $ENV{PATH} = $dir;
+            ok(mount_samples(), "mounted, only $command is available");
+        }
+        kill('TERM', $Child);
+        ok(has_ended() && !is_mounted(), 'unmounted');
+        my $options = $command eq 'umount' ? '-l' : '-u -z';
+        is(read_file("$dir/arguments"), "$options $Mount\n", 'arguments');
+    }
+};
+
 done_testing();

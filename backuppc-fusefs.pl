@@ -2,7 +2,7 @@
 
 # backuppc-fusefs.pl - mount BackupPC backups as a read-only filesystem
 #
-# Version 0.9.3
+# Version 0.9.4
 # Copyright (C) 2026  Jeffrey J. Kosowsky
 #
 #------------------------------------------------------------------------------------------
@@ -46,7 +46,7 @@
 # Features
 #
 #   - File history: /versions lists every distinct version of each file, including files that
-#     have since been deleted. /versions-attributes lists every change of its owner, permissions,
+#     have since been deleted. /versions-metadata lists every change of its owner, permissions,
 #     ACLs and other extended attributes.
 #   - New hosts and backups appear within seconds, without remounting. In backuppcfs.pl, they
 #     can take up to 22 and 11 hours, respectively.
@@ -99,7 +99,7 @@
 #   |               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
 #   |               |-- 2021-04-20T11:00:01 -> ../../../../all/HOST/112/etc/fstab
 #   |               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
-#   `-- versions-attributes                        the same for changes of permissions etc.
+#   `-- versions-metadata                          the same for changes of permissions etc.
 #
 # Command line options
 #
@@ -119,6 +119,12 @@
 #
 #------------------------------------------------------------------------------------------
 # CHANGELOG
+#
+#   0.9.4   2026-12-30   Renamed /versions-attributes to /versions-metadata. Added the mount
+#                        option nofail, and documented mounting by means of /etc/fstab. The
+#                        filesystem is also unmounted on systems without fusermount when the
+#                        program is terminated. The IDs of users and groups in the ACLs of
+#                        tar backups are looked up only once.
 #
 #   0.9.3   2026-12-30   Added /versions-attributes, which lists the changes of the owner,
 #                        permissions and extended attributes of each file. Damaged or
@@ -216,14 +222,14 @@ The filesystem is always mounted read-only, and the program never modifies the b
   |               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
   |               |-- 2021-04-20T11:00:01 -> ../../../../all/HOST/112/etc/fstab
   |               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
-  `-- versions-attributes
+  `-- versions-metadata
       `-- HOST
           `-- etc
-              `-- fstab                          changes of the attributes of /etc/fstab
+              `-- fstab                          changes of the metadata of /etc/fstab
                   |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
                   `-- 2024-08-15T12:00:03 -> ../../../../all/HOST/1530/etc/fstab
 
-F</versions> and F</versions-attributes> are described in L</FILE VERSIONS>. Backup times are
+F</versions> and F</versions-metadata> are described in L</FILE VERSIONS>. Backup times are
 local times in ISO 8601 format. If several backups of a host have the same local start time,
 for example at the end of daylight saving time, an underscore is appended to the names of the
 later ones.
@@ -300,7 +306,7 @@ The following rules apply:
 =item *
 
 Versions are distinguished by content only. Changes of ownership, permissions or modification
-time alone do not result in a new version. See L</Changes of attributes>.
+time alone do not result in a new version. See L</Changes of metadata>.
 
 =item *
 
@@ -322,13 +328,13 @@ host. The first access can therefore take several seconds, during which other re
 delayed. Limit a recursive search to the directories of interest, as a search of an entire host
 can take very long.
 
-=head2 Changes of attributes
+=head2 Changes of metadata
 
-The directory F</versions-attributes> has the same structure as F</versions>, but lists the changes
+The directory F</versions-metadata> has the same structure as F</versions>, but lists the changes
 of the owner, group, permissions, ACLs and other extended attributes of each file. The option B<-L>
 of L<ls(1)> displays the attributes of the files instead of those of the symlinks:
 
-  $ ls -lL /mnt/backups/versions-attributes/myhost/etc/ssh/sshd_config
+  $ ls -lL /mnt/backups/versions-metadata/myhost/etc/ssh/sshd_config
   -rw-r--r-- 1 root root 3264 Mar  1  2025 2025-04-10T12:00:01
   -rw------- 1 root root 3264 Mar  1  2025 2026-11-02T12:00:11
 
@@ -354,7 +360,7 @@ version refers.
 Changes of directories are included. The symlinks to the versions of a directory are located next to
 the names that it contains. The option B<-d> of L<ls(1)> displays the directories themselves:
 
-  $ ls -dlL /mnt/backups/versions-attributes/myhost/etc/ssh/20*
+  $ ls -dlL /mnt/backups/versions-metadata/myhost/etc/ssh/20*
 
 =item *
 
@@ -487,7 +493,7 @@ list of attributes, as B<cp -a> and B<rsync -X> would otherwise add it to restor
   -V, --version                           Display the program version
 
 The upper directories are those that are not part of a backup: the mount point, F</all>,
-F</latest>, F</oldest>, F</versions>, F</versions-attributes> and the host directories. All
+F</latest>, F</oldest>, F</versions>, F</versions-metadata> and the host directories. All
 access to the backups passes through them. Files in a backup always retain their original
 owner, group and permissions.
 
@@ -589,8 +595,9 @@ Display the program version.
   auto_cache                  on                  File contents are cached until they change
 
 An option can be disabled with the prefix C<no_>, for example B<no_default_permissions>. The
-filesystem is always mounted read-only; the option B<rw> is ignored. Options that are not listed
-here are passed to FUSE. See mount.fuse(8).
+filesystem is always mounted read-only; the option B<rw> is ignored. The option B<nofail> of
+F</etc/fstab> is accepted without effect on the filesystem. Options that are not listed here are
+passed to FUSE. See mount.fuse(8).
 
 =over 4
 
@@ -684,6 +691,22 @@ access to all files to the members of group backuppc, which include the current 
 
 The permissions of F</mnt/private> exclude all other users. The program prints a warning if all
 users can reach the mount point.
+
+=head1 MOUNTING WITH /ETC/FSTAB
+
+The following entry in F</etc/fstab> mounts the backups for all users when the system starts:
+
+  /usr/local/bin/backuppc-fusefs.pl /mnt/backups fuse allow_other,nofail 0 0
+
+The first field is the absolute path of the program. The fourth field contains the
+L</MOUNT OPTIONS>; the other options of the program cannot be specified. With B<nofail>, the
+system also starts if the backups cannot be mounted. With B<noauto> instead, they are mounted only
+on request:
+
+  sudo mount /mnt/backups
+  sudo umount /mnt/backups
+
+This requires mount.fuse(8), which is part of the package fuse. The program is run by root.
 
 =head1 EXAMPLES
 
@@ -786,7 +809,7 @@ Free space is reported as zero.
 BackupPC 4 records the shares of a backup in an F<attrib> file at the top of that backup. If this
 file is missing although the backup contains shares, accessing the backup results in an I/O error,
 and the reason is logged. Such a backup is omitted from F</versions> and
-F</versions-attributes>.
+F</versions-metadata>.
 
 =item *
 
@@ -843,7 +866,8 @@ is based. This is caused by the libraries of BackupPC 4.
 
 ACLs of tar backups that contain names without numeric IDs are converted by means of the users and
 groups of the system on which the backups are mounted. Names that do not exist there are left out,
-and a message is logged.
+and a message is logged. Changes of the users and groups take effect when the filesystem is mounted
+again.
 
 =item *
 
@@ -947,7 +971,7 @@ use BackupPC::Lib;
 use BackupPC::View;
 use BackupPC::XS qw(:all);
 
-our $VERSION = '0.9.3';
+our $VERSION = '0.9.4';
 
 use constant {
     BLOCK_SIZE     => 4096,         # preferred I/O size reported by stat()
@@ -1329,7 +1353,7 @@ sub is_selected
 #   share       Directory in a backup: true if it is the top directory of a share and has the
 #               attributes stored for the share
 #   damaged     Hardlinked file: true if its attributes are missing or unreadable
-#   history     Directory below /versions or /versions-attributes: the name of the latter
+#   history     Directory below /versions or /versions-metadata: the name of the latter
 #   versions    The same: the corresponding path within a backup
 #   restricted  The same: true if it has the permissions of the backups
 #   rdev        Device file: the cached device number
@@ -1811,8 +1835,8 @@ sub is_empty_attrib
 #   isSame       Function that returns true if two entries belong to the same version
 #   directories  True if the history includes the versions of directories
 my %Histories = (
-    'versions'            => {isSame => \&same_contents,   directories => 0},
-    'versions-attributes' => {isSame => \&same_attributes, directories => 1},
+    'versions'          => {isSame => \&same_contents, directories => 0},
+    'versions-metadata' => {isSame => \&same_metadata, directories => 1},
 );
 
 # Load the root directory.
@@ -1986,7 +2010,7 @@ sub child_layers
 # preceding version, a symlink to the file is added. A path that was a file in some backups and
 # a directory in others contains both.
 #
-# /versions-attributes has the same structure, but its symlinks represent changes of attributes.
+# /versions-metadata has the same structure, but its symlinks represent changes of metadata.
 # They are also added for directories.
 #------------------------------------------------------------------------------------------
 
@@ -2082,7 +2106,7 @@ sub same_contents
 }
 
 # Return true if two entries have the same type, owner, group, permissions and extended attributes.
-sub same_attributes
+sub same_metadata
 {
     my($first, $second) = @_;
 
@@ -2330,6 +2354,8 @@ use constant {
     RSYNC_ACL_USER  => 0x80000000,    # rsync: flag that distinguishes users from groups
 };
 
+my %KnownIds;    # "user" or "group" => {name => ID, or undef if the name does not exist}
+
 # Return the ACLs of an entry in kernel format: attribute name => value. The result is cached in
 # the entry.
 sub kernel_acls
@@ -2365,6 +2391,18 @@ sub visible_xattrs
     return \%xattrs;
 }
 
+# Return the ID of a user or group, or undef if the name does not exist. The result is retained,
+# because a query of a directory service can delay all requests.
+sub find_id
+{
+    my($kind, $name) = @_;
+    my $ids = $KnownIds{$kind} ||= {};
+
+    $ids->{$name} = $kind eq 'user' ? getpwnam($name) : getgrnam($name)
+      if ( !exists($ids->{$name}) );
+    return $ids->{$name};
+}
+
 # Decode the text format of tar, which consists of items such as "user::rwx", "group:staff:r-x"
 # and "mask::r--", separated by newlines or commas. An optional fourth field contains the
 # numeric ID.
@@ -2389,7 +2427,7 @@ sub acl_from_text
         }
         next if ( !defined($tags->[1]) );
         $id = $who if ( !defined($id) && $who =~ /^\d+$/ );
-        $id = $kind eq 'user' ? getpwnam($who) : getgrnam($who) if ( !defined($id) );
+        $id = find_id($kind, $who) if ( !defined($id) );
         if ( !defined($id) ) {
             log_error("ACL entry left out: there is no $kind called $who on this system");
             next;
@@ -2621,10 +2659,8 @@ sub fuse_getxattr
     my($entry) = find_entry($path);
     return -ENOENT() if ( !$entry );
     return stored_md5($entry) // -ENODATA() if ( $name eq MD5_ATTRIBUTE );
-    return -ENODATA() if ( !$entry->{xattr} );
-    my $value = $entry->{xattr}{$name};
-    $value = kernel_acls($entry)->{$name} if ( !defined($value) && $AclSources{$name} );
-    return defined($value) ? $value : -ENODATA();
+    return -ENODATA() if ( !$entry->{xattr} );    # applies to most files
+    return visible_xattrs($entry)->{$name} // -ENODATA();
 }
 
 # Return the filesystem statistics. Only the maximum name length and the block size are relevant.
@@ -2791,6 +2827,9 @@ sub mount_options
     delete($MountOptions{rw});
     $MountOptions{ro} = 1;
 
+    # This option in /etc/fstab applies to the start of the system, and is unknown to FUSE.
+    delete($MountOptions{nofail});
+
     # Use the inode numbers supplied by this program instead of those generated by FUSE.
     $MountOptions{use_ino} = 1;
 
@@ -2907,14 +2946,19 @@ sub fuse_init
 #
 # The handlers are installed with sigaction(), because Perl defers regular signal handlers until
 # control returns from the FUSE library, which can take indefinitely. The program ends when the
-# library detects the unmount. A lazy unmount (-z) is used to support filesystems that are in
-# use.
+# library detects the unmount. A lazy unmount is used to support filesystems that are in use.
 sub unmount_on_signals
 {
+    # The first command that is installed is executed. Systems with only FUSE 3 programs can lack
+    # fusermount. The command umount requires root, who can mount without any of the others.
+    my @commands = (['fusermount', '-u', '-z'], ['fusermount3', '-u', '-z'], ['umount', '-l']);
+
     my $unmount = sub {
         my $pid = fork();
         return if ( !defined($pid) || $pid );
-        exec('fusermount', '-u', '-z', $MountPoint) or POSIX::_exit(1);
+        no warnings 'exec';
+        exec(@$_, $MountPoint) foreach ( @commands );
+        POSIX::_exit(1);
     };
     foreach my $signal ( SIGINT, SIGTERM, SIGHUP ) {
         sigaction($signal, POSIX::SigAction->new($unmount));
