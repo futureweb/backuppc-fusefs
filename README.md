@@ -9,12 +9,17 @@ ownership, permissions, modification times, symlinks, extended attributes and AC
 appears as a complete directory tree, including incremental backups.
 
 **Status:** beta. Please report problems through the issue tracker. The program never modifies
-the backups.
+the backups. If the user who runs it has write access, the BackupPC libraries can create or update
+empty files named `LOCK`; see the section LIMITATIONS of the manual.
 
 ## Features
 
 - **File history:** `/versions` lists every distinct version of each file, including files that
   have since been deleted.
+- **Attribute history:** `/versions-attributes` lists every change of the owner, permissions, ACLs
+  and other extended attributes of each file and directory.
+- **Flexible restores with `rsync`:** select exactly what to restore, preview the changes, exclude
+  files and keep the files that are replaced, directly from the command line.
 - **Direct access to the latest completed backup** of every host through `/latest`.
 - **Fast directory traversal** with `find` and `du`.
 - **Automatic updates:** new hosts and backups appear within seconds, without remounting.
@@ -40,19 +45,22 @@ MOUNTPOINT
 |   `-- HOST -> ../all/HOST/2468               latest completed backup of each host
 |-- oldest
 |   `-- HOST -> ../all/HOST/0                  oldest completed backup of each host
-`-- versions
-    `-- HOST
-        `-- etc
-            `-- fstab                          distinct versions of /etc/fstab
-                |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
-                `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
+|-- versions
+|   `-- HOST
+|       `-- etc
+|           `-- fstab                          distinct versions of /etc/fstab
+|               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
+|               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
+`-- versions-attributes                        the same for changes of permissions etc.
 ```
 
 ## Requirements
 
-- BackupPC 4 and its Perl libraries. Backups created by BackupPC 3 are supported.
+- BackupPC 4 and its Perl libraries. Backups created by BackupPC 3 are supported. Tested with
+  the development version of BackupPC 4.4.1 (December 2026), BackupPC::XS 0.63, Perl 5.26 and
+  Fuse 0.16.1 on Ubuntu 18.04.
 - FUSE 2 and the Perl module `Fuse`: package `libfuse-perl` on Debian and Ubuntu, `perl-Fuse` on
-  Fedora.
+  Fedora, which also requires `perl-Sys-Syslog`.
 - A 64-bit version of Perl.
 - Read access to the BackupPC configuration and data, for example as user `backuppc` or as a
   member of its group.
@@ -69,10 +77,20 @@ sudo install -m 755 backuppc-fusefs.pl /usr/local/bin/
 backuppc-fusefs.pl /mnt/backups                          # mount
 ls /mnt/backups/latest/myhost/etc                        # browse the latest backup
 ls -l /mnt/backups/versions/myhost/etc/fstab             # list all versions of a file
+ls -lL /mnt/backups/versions-attributes/myhost/etc/fstab # list all changes of its permissions
 grep -l word /mnt/backups/versions/myhost/etc/fstab/*    # find the versions that contain a word
 cp -a /mnt/backups/latest/myhost/home/user/project /tmp  # restore a directory
 fusermount -u /mnt/backups                               # unmount
 ```
+
+Preview a restore with `rsync`, and carry it out by omitting the option `-n`:
+
+```
+rsync -aHAXn --itemize-changes --exclude='*.log' --backup --suffix=.before-restore \
+    /mnt/backups/latest/myhost/home/user/project/ /home/user/project/
+```
+
+The section RESTORING FILES of the manual contains further examples.
 
 Further options:
 
@@ -103,14 +121,16 @@ complete manual.
 This is a complete rewrite of `backuppcfs.pl`. Hosts are now located in `MOUNTPOINT/all` instead of
 `MOUNTPOINT`.
 
-Elapsed time in seconds for a directory tree of 161,434 files and directories:
+Elapsed time in seconds for a directory tree of about 161,000 files and directories in a full
+backup, unless stated otherwise (version 0.9.3, median of three runs, new mount for each run):
 
 | Operation | backuppcfs.pl | backuppc-fusefs.pl |
 |---|---:|---:|
-| `find -name` | 12.8 | 2.9 |
-| `find -printf %s`, first run | 13.7 | 6.1 |
-| `find -printf %s`, second run | 19.4 | 3.3 |
-| `du` | 14.2 | 5.9 |
+| `find -name` | 13.0 | 3.7 |
+| `find -printf %s`, first run | 13.7 | 6.7 |
+| `find -printf %s`, second run | 13.6 | 3.9 |
+| `find -printf %s`, incremental backup | 14.5 | 6.6 |
+| `du` | 13.0 | 6.1 |
 
 New hosts and backups appear within seconds, without remounting. In `backuppcfs.pl`, they can take
 up to 22 and 11 hours, respectively.
@@ -123,14 +143,16 @@ The comments at the top of the script list all differences.
 prove tests/
 ```
 
-The tests generate their own sample backups. They require the BackupPC libraries, but neither a
-mount nor access to existing backups.
+The tests generate their own sample backups, and do not access existing backups. They require the
+BackupPC libraries. The tests in `mount.t` mount the sample backups, and are skipped if FUSE is not
+available.
 
 ## Credits
 
 This is a brand new implementation, but the idea and many of the features come from the developers
 of the original `backuppc-fuse.pl` and its successor `backuppcfs.pl`: Stephen Day, Pieter Wuille,
-Craig Barratt, Orion Poplawski and Paul Fox. Craig Barratt is also the author of BackupPC.
+Craig Barratt, Orion Poplawski and Paul Fox. Craig Barratt is also the author of BackupPC. Andreas
+(futureweb) reviewed this program and contributed fixes.
 
 ## License
 

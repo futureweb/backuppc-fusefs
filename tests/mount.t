@@ -1,0 +1,269 @@
+#!/usr/bin/perl
+
+# Tests of backuppc-fusefs.pl with a real mount. A set of generated sample backups is mounted in a
+# temporary directory, and accessed with standard tools. The tests are skipped if FUSE is not
+# available.
+#
+# Usage: prove tests/
+
+use strict;
+use warnings;
+
+use Errno qw(EIO EROFS);
+use Fcntl qw(:mode);
+use File::Temp qw(tempdir);
+use FindBin;
+use POSIX ();
+use Test::More;
+use Time::HiRes qw(sleep);
+
+use lib "$FindBin::Bin/lib";
+
+use constant TIMEOUT => 10;    # maximum time for mounting or unmounting, in seconds
+
+BEGIN {
+    plan(skip_all => 'the BackupPC libraries are not available')
+      if ( !eval { require SampleBackups; 1 } );
+    plan(skip_all => 'the Perl module Fuse is not available') if ( !eval { require Fuse; 1 } );
+    plan(skip_all => '/dev/fuse is not accessible') if ( !-r '/dev/fuse' || !-w _ );
+    plan(skip_all => 'fusermount is not available')
+      if ( !grep { -x "$_/fusermount" } split(/:/, $ENV{PATH}) );
+}
+
+my $Script = "$FindBin::Bin/../backuppc-fusefs.pl";
+my $Top    = SampleBackups::create();
+my $Bpc    = SampleBackups::library($Top);
+my $Mount  = tempdir('backuppc-fusefs-mount-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+my $Copy   = tempdir('backuppc-fusefs-copy-XXXXXX',  TMPDIR => 1, CLEANUP => 1);
+my $Data   = "$Mount/latest/alpha/home";
+my $Child;    # process ID of the program
+
+#------------------------------------------------------------------------------------------
+# Sample data
+#------------------------------------------------------------------------------------------
+
+my $Text   = SampleBackups::long_text();
+my $Linked = SampleBackups::file("linked\n", nlinks => 2, inode => 7);
+my $Short  = SampleBackups::file("short\n$Text");
+
+SampleBackups::store($Bpc, 'alpha', 0, {
+    ''   => {'' => {home => SampleBackups::directory()}},
+    home => {
+        ''     => {
+            data => SampleBackups::directory(mode => oct('750')),
+            short => $Short,
+        },
+        '/data' => {
+            large      => SampleBackups::file($Text, mode => oct('640')),
+            empty      => SampleBackups::file(''),
+            link       => SampleBackups::symlink_to('large'),
+            one        => {%$Linked},
+            two        => {%$Linked},
+            "a b\n\x{c3}\x{a9}" => SampleBackups::file("special name\n"),
+        },
+    },
+});
+SampleBackups::store_inode('alpha', 0, 7, $Linked);
+SampleBackups::backups($Bpc, 'alpha', {num => 0});
+{
+    open(my $hosts, '>>', "$Top/conf/hosts") or die("Can't change the list of hosts: $!\n");
+    print $hosts "growing 0 test\n";
+    close($hosts) or die("Can't change the list of hosts: $!\n");
+}
+SampleBackups::store($Bpc, 'growing', 0, {
+    ''   => {'' => {home => SampleBackups::directory()}},
+    home => {'' => {map { $_ => SampleBackups::file("short\n") } qw(cat cp tar rsync)}},
+});
+SampleBackups::backups($Bpc, 'growing', {num => 0, type => 'partial'});
+{
+    my $file = SampleBackups::pool_file($Bpc, $Short);
+    chmod(oct('644'), $file) or die("Can't change the mode of $file: $!\n");
+    truncate($file, int((-s $file) / 2)) or die("Can't truncate $file: $!\n");
+}
+
+#------------------------------------------------------------------------------------------
+# Mounting
+#------------------------------------------------------------------------------------------
+
+sub is_mounted
+{
+    open(my $fh, '<', '/proc/self/mounts') or die("Can't read the list of mounts: $!\n");
+    return !!grep { (split(/ /))[1] eq $Mount } <$fh>;
+}
+
+# Wait until a condition is true. Return false after TIMEOUT.
+sub wait_until
+{
+    my($condition) = @_;
+
+    for ( my $end = time + TIMEOUT ; time < $end ; sleep(0.05) ) {
+        return 1 if ( $condition->() );
+    }
+    return 0;
+}
+
+# Mount the sample data by a child process that remains in the foreground.
+sub mount_samples
+{
+    $Child = fork() // die("Can't fork: $!\n");
+    if ( !$Child ) {
+        open(STDERR, '>', "$Top/log/messages");
+        exec($^X, $Script, '-f', '-o', 'no_default_permissions', '--topdir', $Top,
+            '--config-dir', "$Top/conf", $Mount) or POSIX::_exit(1);
+    }
+    return wait_until(\&is_mounted);
+}
+
+# Return true if the child process ends, and clear its process ID.
+sub has_ended
+{
+    return 0 if ( !wait_until(sub { waitpid($Child, 1) == $Child }) );    # 1: WNOHANG
+    undef($Child);
+    return 1;
+}
+
+# Remove the mount if a test fails.
+END {
+    my $status = $?;
+    if ( $Child ) {
+        system('fusermount', '-u', '-z', $Mount);
+        kill('KILL', $Child) if ( !has_ended() );
+    }
+    $? = $status;
+}
+
+sub read_file
+{
+    my($file) = @_;
+
+    open(my $fh, '<', $file) or return "error $!";
+    local $/;
+    return scalar(<$fh>);
+}
+
+#------------------------------------------------------------------------------------------
+# Tests
+#------------------------------------------------------------------------------------------
+
+mount_samples() or BAIL_OUT('the sample data cannot be mounted: ' . read_file("$Top/log/messages"));
+
+subtest 'copy' => sub {
+    is(system('cp', '-a', "$Data/data", $Copy), 0, 'cp -a');
+    my $copy = "$Copy/data";
+    ok(read_file("$copy/large") eq $Text, 'contents');
+    is(system('diff', '-r', "$Data/data", $copy), 0, 'diff -r');
+    is((stat($copy))[2], S_IFDIR | oct('750'), 'permissions of the directory');
+    my @large = stat("$copy/large");
+    is($large[2], S_IFREG | oct('640'), 'permissions of a file');
+    is($large[9], 1_600_000_000,        'modification time');
+    is(readlink("$copy/link"), 'large', 'symlink');
+    is(-s "$copy/empty", 0,             'empty file');
+    my($one, $two) = map { [stat("$copy/$_")] } qw(one two);
+    is($one->[1], $two->[1], 'hardlink');
+    is($one->[3], 2,         'link count');
+};
+
+subtest 'restore with rsync' => sub {
+    plan(skip_all => 'rsync is not available')
+      if ( !grep { -x "$_/rsync" } split(/:/, $ENV{PATH}) );
+    my $target  = "$Copy/restore";
+    my @command = ('rsync', '-aHAX', '--no-owner', '--no-group', '--itemize-changes');
+    my $restore = sub {
+        open(my $rsync, '-|', @command, @_, "$Data/data/", "$target/")
+          or die("Can't run rsync: $!\n");
+        my @changes = <$rsync>;
+        ok(close($rsync), join(' ', 'rsync', @_));
+        return @changes;
+    };
+    mkdir($target) or die("Can't create $target: $!\n");
+    ok(scalar($restore->('-n')), 'preview');
+    ok(!-e "$target/large",      'nothing changed by the preview');
+    $restore->('--exclude=empty');
+    ok(read_file("$target/large") eq $Text, 'contents');
+    ok(!-e "$target/empty",                 'excluded file');
+    is((stat("$target/one"))[1], (stat("$target/two"))[1], 'hardlink');
+    is(scalar($restore->('--exclude=empty')), 0, 'unchanged files are skipped');
+
+    SampleBackups::write_text("$target/large", 'changed');
+    $restore->('--backup', '--suffix=.before-restore');
+    ok(read_file("$target/large") eq $Text,             'restored');
+    is(read_file("$target/large.before-restore"), 'changed', 'replaced file retained');
+};
+
+subtest 'search' => sub {
+    open(my $find, '-|', 'find', "$Data/data", '-type', 'f', '-print0')
+      or die("Can't run find: $!\n");
+    my @names = do { local $/ = "\0"; <$find> };
+    is(scalar(@names), 5, 'find');
+    ok(close($find), 'without errors');
+    chomp(my $size = `du -sb --apparent-size "$Data/data"`);
+    ok($size =~ /^(\d+)/ && $1 > length($Text), 'du');
+};
+
+# The kernel caches the size of a file, and applications read the file only up to this size.
+subtest 'file that grows during a backup' => sub {
+    my $store = sub {
+        my($text, %backup) = @_;
+        SampleBackups::store($Bpc, 'growing', 0, {
+            ''   => {'' => {home => SampleBackups::directory()}},
+            home => {'' => {map { $_ => SampleBackups::file($text) } qw(cat cp tar rsync)}},
+        });
+        SampleBackups::backups($Bpc, 'growing', {num => 0, %backup});
+    };
+    my $home = "$Mount/all/growing/0/home";
+    my $long = "long text\n" x 1000;
+    is(-s "$home/$_", 6, "$_, size before the change") foreach ( qw(cat cp tar rsync) );
+    unlink(glob("$Top/pc/growing/0/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+    $store->($long, type => 'partial', endTime => 1_700_009_999);
+    sleep(2.1);    # the list of backups is checked once per second
+
+    ok(`cat '$home/cat'` eq $long, 'cat');
+    system('cp', "$home/cp", "$Copy/grown");
+    ok(read_file("$Copy/grown") eq $long, 'cp');
+    ok(`tar -C '$home' -cf - tar | tar -xOf -` eq $long, 'tar');
+    SKIP: {
+        skip('rsync is not available', 1) if ( !grep { -x "$_/rsync" } split(/:/, $ENV{PATH}) );
+        system('rsync', '-a', '--no-owner', '--no-group', "$home/rsync", "$Copy/synchronized");
+        ok(read_file("$Copy/synchronized") eq $long, 'rsync');
+    }
+};
+
+subtest 'damaged file' => sub {
+    open(my $fh, '<', "$Data/short") or die("Can't open the damaged file: $!\n");
+    my($status, $data);
+    1 while ( $status = sysread($fh, $data, 65536) );
+    is($! + 0, EIO, 'I/O error') if ( !defined($status) );
+    ok(!defined($status), 'reading fails');
+    isnt(system("cp '$Data/short' '$Copy' 2>/dev/null"), 0, 'cp reports the error');
+    ok(read_file("$Data/data/large") eq $Text, 'other files remain accessible');
+};
+
+subtest 'read-only' => sub {
+    foreach my $case (
+        ['create a file' => sub { open(my $fh, '>', "$Data/new") }],
+        ['remove a file' => sub { unlink("$Data/short") }],
+        ['permissions'   => sub { chmod(oct('777'), "$Data/short") }],
+        ['rename a file' => sub { rename("$Data/short", "$Data/new") }],
+        ['directory'     => sub { mkdir("$Data/new") }],
+    ) {
+        my($name, $change) = @$case;
+        ok(!$change->() && $! == EROFS, $name);
+    }
+};
+
+subtest 'signals' => sub {
+    foreach my $signal ( qw(INT TERM HUP) ) {
+        ok($Child || mount_samples(), "mounted before SIG$signal");
+        kill($signal, $Child) for ( 1, 2 );
+        ok(has_ended(), 'the program ends');
+        ok(!is_mounted(), 'the filesystem is unmounted');
+    }
+    ok(mount_samples(), 'mounted');
+    open(my $fh, '<', "$Data/data/large") or die("Can't open a file: $!\n");
+    kill('TERM', $Child);
+    ok(wait_until(sub { !is_mounted() }), 'unmounted although a file is open');
+    close($fh);
+    ok(has_ended(), 'the program ends when the file is closed');
+};
+
+done_testing();

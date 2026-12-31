@@ -16,7 +16,7 @@ use BackupPC::XS qw(:all);
 
 use constant COMPRESS => 3;
 
-my @HOSTS = qw(alpha damaged empty hidden locked special unfinished);
+my @HOSTS = qw(alpha changing damaged empty hidden locked old overlap special unfinished);
 
 # Create the data directory. Return its path.
 sub create
@@ -24,7 +24,8 @@ sub create
     my $top = tempdir('backuppc-fusefs-XXXXXX', TMPDIR => 1, CLEANUP => 1);
     make_path(map { "$top/$_" } qw(conf log pc pool cpool));
     write_text("$top/conf/config.pl", "\$Conf{Language} = 'en';\n\$Conf{PoolV3Enabled} = 0;\n1;\n");
-    write_text("$top/conf/hosts", join("\n", 'host dhcp user moreUsers', map { "$_ 0 test" } @HOSTS) . "\n");
+    my @lines = ('host dhcp user moreUsers', map { "$_ 0 test" } @HOSTS);
+    write_text("$top/conf/hosts", join('', map { "$_\n" } @lines));
 
     # Write attrib files in the format of current versions of BackupPC, with the digest in the name.
     BackupPC::XS::Attrib::backwardCompat(0, 1);
@@ -123,6 +124,72 @@ sub store
         }
     }
     return;
+}
+
+# Store the directories of a share in the format of BackupPC 3: { path => { name => attributes } }.
+# The contents of a file are stored under its own name, and given by the key data.
+sub store_v3
+{
+    my($bpc, $host, $num, $share, $paths) = @_;
+
+    foreach my $path ( keys(%$paths) ) {
+        my $dir = $bpc->TopDir() . "/pc/$host/$num/";
+        $dir .= $bpc->fileNameEltMangle($share) . $bpc->fileNameMangle($path);
+        make_path($dir);
+        my $entries = $paths->{$path};
+        my $attrib  = pack('N', 0x17555555);
+        foreach my $name ( keys(%$entries) ) {
+            my %default = (type => BPC_FTYPE_FILE, mode => oct('644'), data => '');
+            my $entry   = {%default, %{$entries->{$name}}};
+            $attrib .= pack('w/a* w6 N', $name, @{$entry}{qw(type mode)}, 1000, 1000,
+                0, length($entry->{data}), 1_600_000_000);
+            write_compressed("$dir/" . $bpc->fileNameEltMangle($name), $entry->{data})
+              if ( $entry->{type} != BPC_FTYPE_DIR && $entry->{type} != BPC_FTYPE_DELETED );
+        }
+        write_compressed("$dir/attrib", $attrib);
+    }
+    return;
+}
+
+# Write a compressed file.
+sub write_compressed
+{
+    my($file, $data) = @_;
+
+    my $zio = BackupPC::XS::FileZIO::open($file, 1, COMPRESS) or die("Can't write $file: $!\n");
+    $zio->write(\$data);
+    $zio->close();
+    return;
+}
+
+# Return the path of the pool file with the contents of an entry.
+sub pool_file
+{
+    my($bpc, $entry) = @_;
+
+    return $bpc->MD52Path($entry->{digest}, $entry->{compress});
+}
+
+# Change the last byte of a file, which belongs to the checksum of compressed contents.
+sub damage_checksum
+{
+    my($file) = @_;
+
+    chmod(oct('644'), $file) or die("Can't change the mode of $file: $!\n");
+    open(my $fh, '+<:raw', $file) or die("Can't change $file: $!\n");
+    seek($fh, -1, 2);
+    read($fh, my $byte, 1);
+    seek($fh, -1, 2);
+    print $fh chr(ord($byte) ^ 1);
+    close($fh) or die("Can't change $file: $!\n");
+    return;
+}
+
+# Return text that remains larger than the buffers of the libraries when it is compressed.
+sub long_text
+{
+    srand(1);
+    return join('', map { rand() . "\n" } 1 .. 100_000);
 }
 
 # Store the shared attributes of a hardlinked file.

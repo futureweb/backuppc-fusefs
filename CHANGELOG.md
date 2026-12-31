@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.9.3 (2026-12-30)
+
+Most of the following changes are based on a review and pull requests by Andreas (futureweb).
+
+New:
+
+- Added `/versions-attributes`, which lists every change of the owner, group, permissions, ACLs and
+  other extended attributes of each file and directory.
+
+Safety:
+
+- The pool is never modified. Previously, if the program had write access to it, attributes of
+  hardlinked files that were stored by an early version of BackupPC 4 could be converted and later
+  be deleted by `BackupPC_nightly`.
+- Damaged attributes no longer crash the program or result in wrong attributes. Their checksum is
+  verified before they are used. This does not apply to BackupPC 3 backups, which have no checksum.
+- The tests no longer access the BackupPC data of the system on Debian.
+
+Errors instead of incomplete data:
+
+- A copy of the latest backup that is made while a new backup starts is complete. Previously,
+  directories could appear to be empty.
+- Reading a file whose stored contents are damaged or incomplete results in an I/O error, including
+  a wrong checksum at the end of compressed contents. Previously, the file could appear to be
+  shorter, and was copied without an error.
+- A file that is missing from the pool results in an I/O error instead of "No such file or
+  directory", which `rsync` and `tar` ignore. This also applies to hardlinks without a target.
+- A hardlinked file whose attributes are missing results in an I/O error instead of an empty file.
+- A directory on disk that cannot be read results in an I/O error. Previously, it appeared to be
+  empty, or in an incremental backup to have the contents of a later backup.
+- An unreadable list of hosts results in an I/O error.
+- The number of open files is limited, because directories would otherwise appear to be empty.
+- Files that change during a backup are read up to their current size.
+
+Permissions and ACLs:
+
+- The top directory of a share has its stored owner, permissions and modification time.
+- Directories in `/versions` are accessible only to users who have access to them in all backups.
+- The mask of an ACL equals the group permissions of the file.
+- A stored ACL that is displayed as an ACL of the kernel is not listed as an additional attribute.
+
+Other changes:
+
+- Incremental backups are read directly instead of by means of `BackupPC::View`, which reduces the
+  processor time by about one third. The additional checks increase the processor time for full
+  backups by about 15%.
+- Searching the versions of all files in a large directory is much faster. Entries that are shared
+  by several backups are counted only once in the cache, which previously overflowed: for 2,000
+  files in 45 backups, the time decreases from several minutes to less than one second. The first
+  listing of a directory in `/versions` requires about half of the time.
+- Directories in a backup in progress are updated every 10 seconds.
+- If several shares have the same location, such as `home` and `/home`, the files of all of them are
+  displayed instead of those of one share.
+- With `--correct-links`, targets such as `/../etc` are corrected.
+- A change of the permissions of a list of backups is detected while the filesystem is mounted.
+- Documented how to restore files with `rsync`, and added a troubleshooting section, additional
+  limitations and the tested versions to the manual.
+- Added tests with a real mount and with backups in the format of BackupPC 3.
+
 ## 0.9.2 (2026-12-30)
 
 - Added `--topdir` and `--config-dir`, which give access to a copy of the BackupPC data or to the
