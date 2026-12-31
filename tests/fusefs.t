@@ -1006,6 +1006,31 @@ subtest 'directory changed by a backup in progress' => sub {
     is(notes(0), "1\n", 'the backup has been completed');
 };
 
+subtest 'file that a later backup contains as a directory' => sub {
+    my $old = CORE::time() - 1000;
+    create_flux();
+    change_backup(0, {home => {'' => {sub => SampleBackups::file("file\n")}}});
+    change_list({num => 0, @Incr}, {num => 1});
+    is(contents('/all/flux/0/home/sub'), "file\n", 'before the backup');
+
+    # Backup 2 is in progress. "sub" is a file in backup 0, and a directory in backups 1 and 2.
+    rename("$Top/pc/flux/1", "$Top/pc/flux/2") or die("Can't rename backup 1: $!\n");
+    mkdir("$Top/pc/flux/1") or die("Can't create backup 1: $!\n");
+    finddepth(sub { utime($old, $old, $_) or die("Can't change the time of $_: $!\n") },
+        "$Top/pc/flux/2");
+    change_list({num => 0, @Incr}, {num => 1, @Incr},
+        {num => 2, type => 'active', startTime => CORE::time()});
+    is(contents('/all/flux/0/home/sub'), "file\n", 'not changed yet');
+    change_backup(2, flux_home("2\n"));
+    messages(sub {
+        is(attributes('/all/flux/0/home/sub')->{error}, -EBUSY(), 'not displayed as a directory');
+        is(names('/all/flux/1/home/sub'), 'inner', 'directory in the preceding backup');
+    });
+    SampleBackups::store($Bpc, 'flux', 1, {home => {'' => {notes => SampleBackups::file("1\n")}}});
+    $Elapsed += 10;
+    is(contents('/all/flux/0/home/sub'), "file\n", 'the previous attributes are available');
+};
+
 subtest 'attributes moved while a directory is read' => sub {
     create_flux();
     start_backup();

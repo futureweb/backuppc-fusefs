@@ -1695,10 +1695,14 @@ sub stored_files
     my $is_uncertain;
     for ( my $i = $filled - 1 ; $i >= $first ; $i-- ) {
         # Check the move of attributes after reading its source, and before reading its destination.
-        $is_uncertain = $i == $state->{receiving}
-          ? is_changing($state, $share, $path, $stored)
-          : defined($stored) && !$stored && is_merging($state, $i, $location);
-        last if ( $is_uncertain );
+        # If the latter is not complete, leave it out. The attributes of earlier backups still
+        # apply, because a directory can have replaced one of their files.
+        if ( !$is_uncertain ) {
+            $is_uncertain = $i == $state->{receiving}
+              ? is_changing($state, $share, $path, $stored)
+              : defined($stored) && !$stored && is_merging($state, $i, $location);
+            next if ( $is_uncertain );
+        }
         $stored = read_attributes($backups->[$i], $location) or next;
         push(@sources, [$i, $stored]);
     }
