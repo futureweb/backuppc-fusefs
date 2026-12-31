@@ -132,7 +132,9 @@
 #                        is no longer terminated if its messages cannot be delivered. The
 #                        filesystem is also unmounted on systems without fusermount when the
 #                        program is terminated. The IDs of users and groups in the ACLs of tar
-#                        backups are looked up only once.
+#                        backups are looked up only once. Directories no longer appear empty if
+#                        BackupPC replaces their list of files at the same time, or if an
+#                        interrupted backup has left a temporary file.
 #   0.9.3   2026-12-30   Added /versions-attributes, which lists the changes of the owner,
 #                        permissions and extended attributes of each file. Damaged or
 #                        incomplete files, attributes and hardlinks, and unreadable
@@ -866,6 +868,13 @@ latest completed backup until the backup in progress has finished.
 
 =item *
 
+When BackupPC deletes a backup, for example because it has expired, it removes the files before it
+updates the list of backups. Until the deletion is complete, directories of this backup can appear
+to be empty, and the contents of the preceding backup, into which files can be merged, can be
+incomplete.
+
+=item *
+
 ACLs are displayed and can be restored, but are not used for permission checks. The kernel checks
 only the owner, group and mode of a file. For a file with an ACL, the group permissions are the
 mask of the ACL, and can be more extensive than those of the group.
@@ -1487,7 +1496,7 @@ sub entry_stat
     my $type   = $entry->{type};
     my $size   = $entry->{size} || 0;
     my $blocks = int(($size + 511) / 512);
-    my $mtime  = defined($entry->{mtime}) ? $entry->{mtime} : current_mtime($entry);
+    my $mtime  = $entry->{mtime} // current_mtime($entry);
     my $nlinks = $entry->{nlinks} || 1;
     my $rdev   = 0;
 
@@ -1678,6 +1687,7 @@ sub new_attributes
 # Find the attrib file with the specified prefix in a directory of a BackupPC 4 backup. Return its
 # name and digest, or nothing if there is none. The digest is undefined if the name does not contain
 # it, and 0 if there are no attributes. Early versions of BackupPC 4 used an empty file instead.
+# Temporary files, whose names contain a dot, are ignored. They can remain from interrupted backups.
 sub find_attrib
 {
     my($dir, $prefix) = @_;
@@ -1687,7 +1697,7 @@ sub find_attrib
         return if ( $! == ENOENT || $! == ENOTDIR );
         die("can't read the directory $dir: $!\n");
     }
-    my($file) = grep { index($_, $prefix) == 0 } readdir($dh) or return;
+    my($file) = grep { index($_, $prefix) == 0 && index($_, '.') < 0 } readdir($dh) or return;
     my($digest) = $file =~ /_(.+)/;
     $digest = 0 if ( !defined($digest) && is_empty_attrib("$dir/$file") );
     return ($file, $digest);
@@ -1701,7 +1711,8 @@ my $LibraryRead = \&BackupPC::XS::Attrib::read;
 #
 # The attributes are verified before they are passed to the library, because damaged data can cause
 # it to crash or to return wrong attributes. The digest is the MD5 checksum of the attributes, to
-# which a number is appended if different data have the same checksum.
+# which a number is appended if different data have the same checksum. If the file has been removed
+# in the meantime, the library returns no entries, although a digest implies that there are some.
 sub read_attrib
 {
     my($dir, $file, $digest, $compress) = @_;
@@ -1713,7 +1724,8 @@ sub read_attrib
         my $found  = BackupPC::XS::FileDigest::digest($stored, $compress);
         return if ( !defined($found) || unpack('H*', $found) ne substr($digest, 0, 32) );
     }
-    return $LibraryRead->($attrib, $dir, $file) ? $attrib : undef;
+    return if ( !$LibraryRead->($attrib, $dir, $file) || ($digest && !$attrib->count()) );
+    return $attrib;
 }
 
 # Return the entry of a hardlinked file with the attributes that are stored by inode number. The
@@ -1804,7 +1816,7 @@ sub view_files
     *BackupPC::XS::Attrib::read = sub {
         my($attrib, $dir, $file) = @_;
 
-        $file = 'attrib' if ( !defined($file) );
+        $file //= 'attrib';
         return 1 if ( $file eq 'attrib' && is_empty_attrib("$dir/$file") );
         my $ok = $LibraryRead->($attrib, $dir, $file)
           && ($attrib->count() > 0 || !is_unreadable($dir));
@@ -2213,7 +2225,7 @@ sub is_current
 }
 
 # Load the directory at $path. If the backup list of the host changes in the meantime, the result
-# can be a mixture of different states, and the directory is loaded again.
+# can be a mixture of different states or an error, and the directory is loaded again.
 sub load_directory
 {
     my($path) = @_;
@@ -2224,14 +2236,16 @@ sub load_directory
         return if ( !$entry || $entry->{type} != BPC_FTYPE_DIR );
         return load_hosts($entry->{list}) if ( defined($entry->{list}) );
 
-        my $host  = defined($entry->{host}) ? $entry->{host} : $parent->{host};
+        my $host  = $entry->{host} // $parent->{host};
         my $state = host_state($host);
         die({errno => $state->{error}}) if ( $state->{error} );
         my $generation = $state->{generation};
         next if ( ($parent->{generation} // $generation) != $generation );
 
-        my $dir = load_contents($state, $entry, $parent, $name);
+        my $dir   = eval { load_contents($state, $entry, $parent, $name) };
+        my $error = $@;
         next if ( has_changed($state, $generation) );
+        die($error) if ( !$dir );
         @{$dir}{qw(host generation)} = ($host, $generation);
         $dir->{expires} = time + RETRY_TIME
           if ( $dir->{backup} && $dir->{backup}{type} eq 'active' );
@@ -2342,7 +2356,8 @@ sub device_number
 
     if ( !defined($entry->{rdev}) ) {
         my $data = read_whole($entry);
-        $entry->{rdev} = $data =~ /(\d+),(\d+)/ ? make_dev($1, $2) : 0;
+        my($major, $minor) = $data =~ /^(\d+),(\d+)/ or die("the device number is invalid\n");
+        $entry->{rdev} = make_dev($major, $minor);
     }
     return $entry->{rdev};
 }
@@ -2452,7 +2467,7 @@ sub acl_from_text
     foreach my $item ( split(/[\n,]/, $text) ) {
         $item =~ s/\s*(#.*)?$//;
         my($kind, $who, $letters, $id) = split(/:/, $item);
-        my $tags = $AclTags{defined($kind) ? $kind : ''};
+        my $tags = $AclTags{$kind // ''};
         next if ( !$tags || !defined($letters) );
 
         my $permissions = 0;
@@ -2719,7 +2734,7 @@ sub guarded
         my @result = eval { $operation->(@_) };
         return -$@->{errno} if ( ref($@) );
         if ( $@ ne '' ) {
-            log_error("$name " . (defined($_[0]) ? $_[0] : '') . ": $@");
+            log_error("$name " . ($_[0] // '') . ": $@");
             return -EIO();
         }
         # The Fuse module calls some operations in scalar context, which requires a single value.

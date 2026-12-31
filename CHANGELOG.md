@@ -12,6 +12,9 @@
   directory service could delay every access to the filesystem.
 - A damaged list of backups results in an I/O error instead of a host without backups, and the
   damaged contents of a symlink or device file in an I/O error instead of a wrong or empty target.
+- A directory no longer appears to be empty if BackupPC replaces its list of files while it is read,
+  or if an interrupted backup has left a temporary file. If a new backup starts while the top
+  directory of the latest backup is read, the directory is read again instead of returning an error.
 - The filesystem is always mounted with `nosuid` and `nodev`. Previously, setuid programs and device
   files in the backups could take effect if the backups were mounted with `/etc/fstab`, because
   `mount` requests the opposite by default.

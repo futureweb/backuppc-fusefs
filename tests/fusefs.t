@@ -11,6 +11,7 @@ use warnings;
 use Digest::MD5 qw(md5_hex);
 use Errno qw(EACCES EIO EMFILE ENODATA ENOENT EROFS ESTALE);
 use Fcntl qw(:mode);
+use File::Path qw(remove_tree);
 use FindBin;
 use POSIX qw(strftime);
 use Test::More;
@@ -50,7 +51,7 @@ BEGIN {
 
 my $Top   = SampleBackups::create();
 my $Hosts = 'alpha changing damaged empty locked old overlap special unfinished';    # not "hidden"
-my $Bpc = SampleBackups::library($Top);
+my $Bpc   = SampleBackups::library($Top);
 
 # Return the contents of a file.
 sub read_text
@@ -722,17 +723,18 @@ subtest 'backup replaced and removed during use' => sub {
     $Fuse{release}->($notes, 0, $handle);
 };
 
-# Execute a function when the program calls another function for the first time.
+# Execute a function when the program calls another function for the first time, or for the first
+# time with a first argument that matches a pattern.
 sub during
 {
-    my($name, $change, $request) = @_;
+    my($name, $change, $request, $pattern) = @_;
     my $original = main->can($name);
     my $is_done;
     no strict 'refs';
     no warnings 'redefine';
     local *{"main::$name"} = sub {
         my @result = $original->(@_);
-        $change->() if ( !$is_done++ );
+        $change->() if ( (!$pattern || $_[0] =~ $pattern) && !$is_done++ );
         return wantarray ? @result : $result[-1];
     };
     return $request->();
@@ -789,6 +791,54 @@ subtest 'backup is renamed' => sub {
     like($text, qr/backup 4 of alpha is being renamed/, 'message');
     rmdir("$pc/4") && rename("$pc/5", "$pc/4") or die("Can't restore backup 4: $!\n");
     is(names('/all/alpha/4/home'), 'notes', 'accessible again');
+
+    # The list of backups is updated while the program waits.
+    rename("$pc/4", "$pc/5") && mkdir("$pc/4") or die("Can't rename backup 4: $!\n");
+    discard_cache();
+    my $update = sub {
+        SampleBackups::store($Bpc, 'alpha', 4, {
+            home => {'' => {new => SampleBackups::file("new\n")}},
+        });
+        SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3],
+            {num => 4, type => 'incr', noFill => 1}, {num => 5, type => 'active'});
+    };
+    is(during('names_in', $update, sub { names('/all/alpha/4') }), 'home', 'top directory');
+    is(names('/all/alpha/4/home'), 'new notes', 'differences combined with the new backup');
+    remove_tree("$pc/4");
+    rename("$pc/5", "$pc/4") or die("Can't restore backup 4: $!\n");
+    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3], {num => 4});
+    next_check();
+};
+
+# BackupPC writes a temporary file, renames it, and then removes the previous file.
+subtest 'list of files is replaced' => sub {
+    my $dir   = "$Top/pc/replaced/0/fhome";
+    my $store = sub {
+        my(@names) = @_;
+        SampleBackups::store($Bpc, 'replaced', 0, {
+            ''   => {'' => {home => SampleBackups::directory()}},
+            home => {'' => {map { $_ => SampleBackups::file("$_\n") } @names}},
+        });
+    };
+    $store->('one');
+    SampleBackups::backups($Bpc, 'replaced', {num => 0});
+    add_host('replaced');
+    my($attrib) = glob("$dir/attrib_*");
+    my $replace = sub {
+        $store->('one', 'two');
+        unlink($attrib) or die("Can't remove $attrib: $!\n");
+    };
+    is(during('find_attrib', $replace, sub { names('/all/replaced/0/home') }, qr/fhome/),
+        'one two', 'while it is read');
+
+    # The position of a file in the directory depends on the filesystem.
+    my @files = (glob("$dir/attrib_*"), "$dir/attrib.123");
+    foreach my $order ( [0, 1], [1, 0] ) {
+        unlink(@files);
+        SampleBackups::write_text($_, '') foreach ( @files[@$order] );
+        discard_cache();
+        is(names('/all/replaced/0/home'), 'one two', "temporary file, order @$order");
+    }
 };
 
 subtest 'refreshed attributes' => sub {
@@ -811,6 +861,7 @@ subtest 'refreshed attributes' => sub {
 subtest 'unreadable list of hosts' => sub {
     plan(skip_all => 'root can read all files') if ( $> == 0 );
     my $hosts = "$Top/conf/hosts";
+    sleep(1);    # the time of a change has a resolution of one second
     chmod(0, $hosts) or die("Can't change the mode of $hosts: $!\n");
     next_check();
     like(messages(sub { is(names('/all'), 'error ' . -EIO(), 'not displayed as empty') }),
