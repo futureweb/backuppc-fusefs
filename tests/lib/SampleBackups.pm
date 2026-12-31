@@ -11,6 +11,7 @@ use File::Temp qw(tempdir);
 
 use lib grep { -d } qw(/usr/share/backuppc/lib /usr/share/BackupPC/lib);
 use BackupPC::Lib;
+use BackupPC::Storage;
 use BackupPC::XS qw(:all);
 
 use constant COMPRESS => 3;
@@ -31,12 +32,35 @@ sub create
 }
 
 # Return a BackupPC::Lib object for a data directory.
+#
+# Some packages of BackupPC, such as that of Debian, ignore the directories passed to new(). The
+# object would then refer to the BackupPC installation of the system, and the tests would modify
+# its data. The storage object is therefore redirected before it reads the configuration, and all
+# paths are set and verified before the object is used.
 sub library
 {
     my($top) = @_;
+    my %paths = (TopDir => $top, ConfDir => "$top/conf");
 
     my($install) = map { s{/lib$}{}r } grep { -f "$_/BackupPC/Lib.pm" } @INC;
-    return BackupPC::Lib->new($top, $install, "$top/conf", 1);
+    my $new = BackupPC::Storage->can('new');
+    no warnings 'redefine';
+    local *BackupPC::Storage::new = sub {
+        my($class, $defaults) = @_;
+        return $new->($class, {%$defaults, %paths});
+    };
+    my $bpc = BackupPC::Lib->new($top, $install, "$top/conf", 1)
+      or die("Can't read the sample configuration\n");
+    $bpc->{storage}->setPaths(\%paths);
+    @{$bpc}{keys(%paths)} = values(%paths);
+    @{$bpc}{qw(PoolDir CPoolDir)} = map { "$top/$_" } qw(pool cpool);
+    BackupPC::XS::Lib::ConfInit($top, 31999, 0, 0);
+
+    my $pool = $bpc->MD52Path('0' x 16, COMPRESS);
+    foreach my $path ( $bpc->TopDir(), $bpc->ConfDir(), @{$bpc->{storage}}{keys(%paths)}, $pool ) {
+        die("The tests must not use $path\n") if ( index("$path/", "$top/") != 0 );
+    }
+    return $bpc;
 }
 
 # Write a plain text file.
