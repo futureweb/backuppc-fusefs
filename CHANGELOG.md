@@ -14,7 +14,8 @@
 
 ## 0.9.3 (2026-12-30)
 
-Most of the following changes are based on a review and pull requests by Andreas (futureweb).
+Most of the following changes are based on a review and pull requests by Andreas
+Schnederle-Wagner.
 
 New:
 

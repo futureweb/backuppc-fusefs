@@ -18,10 +18,12 @@
 #   Craig Barratt     2017   Support for BackupPC 4 and extended attributes
 #   Orion Poplawski   2026   ACLs of tar and rsync backups and faster caching
 #   Paul Fox          2026   Always read-only and support for both Debian and Fedora
-#   Andreas           2026   (futureweb) Review and fixes of backuppc-fusefs.pl: pool safety,
-#                            direct reading of incremental backups, permissions, ACLs and tests
 #
 # Craig Barratt is also the author of BackupPC, whose libraries this program uses.
+#
+# Other contributors to backuppc-fusefs.pl:
+#
+#   Andreas Schnederle-Wagner   2026   Review and fixes
 #
 #------------------------------------------------------------------------------------------
 # DIFFERENCES FROM BACKUPPCFS.PL
@@ -919,8 +921,8 @@ may be available in another backup; see L</FILE VERSIONS>.
 Jeffrey J. Kosowsky
 
 Based on ideas and features of backuppc-fuse.pl by Stephen Day, and its successor backuppcfs.pl
-by Pieter Wuille, with contributions by Craig Barratt, Orion Poplawski and Paul Fox. Andreas
-(futureweb) reviewed this program and contributed fixes. The source code contains detailed credits.
+by Pieter Wuille, with contributions by Craig Barratt, Orion Poplawski and Paul Fox. The source
+code contains detailed credits.
 
 =head1 COPYRIGHT AND LICENSE
 

@@ -157,8 +157,11 @@ available.
 
 This is a brand new implementation, but the idea and many of the features come from the developers
 of the original `backuppc-fuse.pl` and its successor `backuppcfs.pl`: Stephen Day, Pieter Wuille,
-Craig Barratt, Orion Poplawski and Paul Fox. Craig Barratt is also the author of BackupPC. Andreas
-(futureweb) reviewed this program and contributed fixes.
+Craig Barratt, Orion Poplawski and Paul Fox. Craig Barratt is also the author of BackupPC.
+
+Other contributors:
+
+- Andreas Schnederle-Wagner (2026): review and fixes
 
 ## License
 
