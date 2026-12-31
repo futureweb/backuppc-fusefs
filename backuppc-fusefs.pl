@@ -2197,7 +2197,8 @@ sub attrib_time
 }
 
 # Return the modification time of a directory of a backup, or of the closest parent directory that
-# exists, and the current time if the whole backup has been removed.
+# exists, and the current time if the whole backup has been removed. The latter is rounded up,
+# because the list of backups can have been written in the same second.
 sub last_change
 {
     my($backup, $location) = @_;
@@ -2208,7 +2209,7 @@ sub last_change
         return $time if ( defined($time) );
         $dir = dirname($dir);
     }
-    return modification_time($backup->{location}) // time;
+    return modification_time($backup->{location}) // time + 1;
 }
 
 # Fail if an entry of a directory is uncertain, or all entries if none is specified. Subdirectories

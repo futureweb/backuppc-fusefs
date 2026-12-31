@@ -1148,6 +1148,16 @@ subtest 'deletion without a merge' => sub {
     remove_tree("$Top/pc/flux/1");
     $Elapsed += 10;
     is($list->(), $Busy, 'whole backup removed');
+
+    # The list has been written in the same second. Its modification time includes fractions.
+    change_backup(1, flux_home("1\n"));
+    next_check();
+    my $written = time + 0.9;
+    Time::HiRes::utime($written, $written, "$Top/pc/flux/backups")
+      or die("Can't change the time of the list: $!\n");
+    is(names('/all/flux/1'), 'home', 'before the removal');
+    remove_tree("$Top/pc/flux/1");
+    is($list->(), $Busy, 'removed in the same second');
 };
 
 subtest 'missing backup' => sub {
