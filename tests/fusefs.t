@@ -774,6 +774,47 @@ subtest 'refreshed attributes' => sub {
     is($status->(), 0, 'attributes have expired');
 };
 
+# BackupPC changes the stored attributes while the program reads them.
+subtest 'attributes replaced while they are read' => sub {
+    my $home   = "$Top/pc/changing/7/fhome";
+    my $digest = \&BackupPC::XS::FileDigest::digest;
+    my $notes  = sub { return {'' => {$_[0] => SampleBackups::file("replaced\n")}} };
+    SampleBackups::store($Bpc, 'changing', 7,
+        {'' => {'' => {home => SampleBackups::directory()}}, home => $notes->('before')});
+    SampleBackups::backups($Bpc, 'changing', {num => 7});
+    next_check();
+    names('/all/changing/7');
+    my($attrib) = glob("$home/attrib*");
+    {
+        no warnings 'redefine';
+        local *BackupPC::XS::FileDigest::digest = sub {
+            my @result = $digest->(@_);
+            if ( -e $attrib ) {
+                unlink($attrib) or die("Can't remove $attrib: $!\n");
+                SampleBackups::store($Bpc, 'changing', 7, {home => $notes->('after')});
+            }
+            return wantarray ? @result : $result[0];
+        };
+        is(names('/all/changing/7/home'), 'after', 'read again');
+    }
+    unlink(glob("$home/attrib*")) or die("Can't remove the attributes: $!\n");
+    SampleBackups::store($Bpc, 'changing', 7, {home => $notes->('before')});
+    discard_cache();
+    is(names('/all/changing/7/home'), 'before', 'the replaced attributes were not cached as empty');
+
+    # The library creates an empty file before it renames it.
+    foreach my $id ( 1 .. 50 ) {
+        SampleBackups::write_text("$home/attrib.$id", '');
+        SampleBackups::write_text("$home/temporary",  '');
+        rename("$home/temporary", "$home/attrib.0$id");
+    }
+    my($file) = find_attrib($home, 'attrib');
+    is("$home/$file", $attrib, 'temporary files are ignored');
+    SampleBackups::backups($Bpc, 'changing');
+    next_check();
+};
+
+
 subtest 'unreadable list of hosts' => sub {
     plan(skip_all => 'root can read all files') if ( $> == 0 );
     my $hosts = "$Top/conf/hosts";

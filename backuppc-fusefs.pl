@@ -1649,16 +1649,24 @@ sub new_attributes
 # Find the attrib file with the specified prefix in a directory of a BackupPC 4 backup. Return its
 # name and digest, or nothing if there is none. The digest is undefined if the name does not contain
 # it, and 0 if there are no attributes. Early versions of BackupPC 4 used an empty file instead.
+#
+# BackupPC first creates an empty file with the prefix and a process ID, such as attrib.1234, renames
+# it, and then removes the previous attrib file. The temporary file is ignored. As a large directory
+# is not read at once, both attrib files can be missed, which requires reading it again.
 sub find_attrib
 {
     my($dir, $prefix) = @_;
 
-    my $dh;
-    if ( !opendir($dh, $dir) ) {
-        return if ( $! == ENOENT || $! == ENOTDIR );
-        die("can't read the directory $dir: $!\n");
+    my($file, $dh);
+    foreach ( 1 .. MAX_ATTEMPTS ) {
+        if ( !opendir($dh, $dir) ) {
+            return if ( $! == ENOENT || $! == ENOTDIR );
+            die("can't read the directory $dir: $!\n");
+        }
+        ($file) = grep { index($_, $prefix) == 0 && !/\.\d+\z/ } readdir($dh);
+        last if ( defined($file) || time - ((stat($dh))[9] || 0) > 1 );
     }
-    my($file) = grep { index($_, $prefix) == 0 } readdir($dh) or return;
+    return if ( !defined($file) );
     my($digest) = $file =~ /_(.+)/;
     $digest = 0 if ( !defined($digest) && is_empty_attrib("$dir/$file") );
     return ($file, $digest);
@@ -1684,7 +1692,13 @@ sub read_attrib
         my $found  = BackupPC::XS::FileDigest::digest($stored, $compress);
         return if ( !defined($found) || unpack('H*', $found) ne substr($digest, 0, 32) );
     }
-    return $LibraryRead->($attrib, $dir, $file) ? $attrib : undef;
+    return if ( !$LibraryRead->($attrib, $dir, $file) );
+
+    # If the attrib file has been removed or replaced in the meantime, the library reports success
+    # without any entries, and does not return a digest. The directory would appear to be empty.
+    my($found) = $attrib->digest();
+    my $is_read = defined($digest) ? length($found // '') : $attrib->count() || -e "$dir/$file";
+    return $is_read ? $attrib : undef;
 }
 
 # Return the entry of a hardlinked file with the attributes that are stored by inode number. The
@@ -1720,13 +1734,12 @@ sub inode_attributes
     (my $key = unpack('H*', pack('Q<', $inode))) =~ s/(?<=..)(?:00)+$//;
 
     my $attrib = cached($InodeFiles, "$dir/$prefix");
-    if ( !$attrib ) {
+    for ( my $attempt = 1 ; !$attrib ; $attempt++ ) {
         my($file, $digest) = find_attrib($dir, $prefix);
         $attrib = read_attrib($dir, $file // $prefix, $file ? $digest : 0, $backup->{compress});
-        if ( !$attrib ) {
-            log_error("can't read the attributes of hardlinked files in $dir/$file");
-            return {damaged => 1};
-        }
+        next if ( $attrib || ($attempt < MAX_ATTEMPTS && !-e "$dir/$file") );
+        log_error("can't read the attributes of hardlinked files in $dir/$file");
+        return {damaged => 1};
     }
     remember($InodeFiles, "$dir/$prefix", $attrib, 1) if ( $backup->{type} ne 'active' );
     my $attributes = $attrib->get($key) or return;
