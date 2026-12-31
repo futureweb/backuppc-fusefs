@@ -4,6 +4,9 @@
 
 - Renamed `/versions-attributes` to `/versions-metadata`, as opposed to `/versions`, which lists the
   changes of the contents.
+- The symlinks named after the start time of a backup are now in `/all-by-time/HOST` instead of
+  `/all/HOST`, which contains only the numbered backups, `latest` and `oldest`. Both directories
+  have the symlinks `latest` and `oldest`.
 - Added the mount option `nofail`, and documented how to mount the backups with `/etc/fstab`.
 - Added an optional systemd service, `systemd/backuppc-fusefs.service`.
 - The filesystem is also unmounted on systems without `fusermount` when the program is terminated.

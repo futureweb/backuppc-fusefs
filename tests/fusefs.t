@@ -446,11 +446,14 @@ subtest 'symlinks' => sub {
 };
 
 subtest 'layout' => sub {
-    is(names('/'),    'all latest oldest versions versions-metadata', 'top level');
-    is(names('/all'), $Hosts, 'hosts without the excluded host');
-    my @names = (0 .. 4, 'latest', 'oldest', map { date($_) } 0 .. 4);
-    is(names('/all/alpha'), join(' ', sort(@names)), 'backups');
-    is(names('/all/empty'), '', 'host without backups');
+    is(names('/'),    'all all-by-time latest oldest versions versions-metadata', 'top level');
+    is(names('/all/alpha'), '0 1 2 3 4 latest oldest', 'backups by number');
+    is(names('/all-by-time/alpha'), join(' ', (map { date($_) } 0 .. 4), 'latest', 'oldest'),
+        'backups by start time');
+    foreach my $list ( qw(all all-by-time) ) {
+        is(names("/$list"),       $Hosts, "hosts without the excluded host in /$list");
+        is(names("/$list/empty"), '',     "host without backups in /$list");
+    }
     is(attributes('/all')->{mode}, S_IFDIR | oct('750'), 'option --mode');
     is(attributes('/all/none')->{error}, -ENOENT(), 'unknown host');
     is(attributes('/all/hidden/0')->{error}, -ENOENT(), 'excluded host');
@@ -461,10 +464,15 @@ subtest 'latest and oldest' => sub {
         'only hosts with a completed backup');
     is(target('/latest/alpha'), '../all/alpha/3', 'partial backup skipped');
     is(target('/oldest/alpha'), '../all/alpha/0', 'oldest');
-    is(target('/all/alpha/latest'), '3', 'latest in the host directory');
-    is(names('/all/unfinished'), join(' ', sort(0, date(0))),
-        'no symlinks without a completed backup');
-    is(attributes('/all/alpha')->{mtime}, 1_700_000_000 + 86400 * 3, 'time of the host directory');
+    is(target('/all/alpha/latest'),         3,       'latest by number');
+    is(target('/all/alpha/oldest'),         0,       'oldest by number');
+    is(target('/all-by-time/alpha/latest'), date(3), 'latest by start time');
+    is(target('/all-by-time/alpha/oldest'), date(0), 'oldest by start time');
+    is(target('/all-by-time/alpha/' . date(4)), '../../all/alpha/4', 'partial backup accessible');
+    is(names('/all/unfinished'),         0,       'no completed backup, by number');
+    is(names('/all-by-time/unfinished'), date(0), 'no completed backup, by start time');
+    is(attributes("/$_/alpha")->{mtime}, 1_700_000_000 + 86400 * 3, "time of the host in /$_")
+      foreach ( qw(all all-by-time) );
 };
 
 subtest 'shares' => sub {
@@ -695,6 +703,7 @@ subtest 'changes while mounted' => sub {
     next_check();
     is(target('/latest/alpha'), '../all/alpha/4', 'completed backup becomes the latest');
     is(contents('/all/alpha/4/home/notes'), "four\n", 'contents of the new backup');
+    is(target('/all-by-time/alpha/latest'), date(4), 'the same by start time');
 };
 
 subtest 'backup replaced and removed during use' => sub {
@@ -917,7 +926,7 @@ subtest 'damaged list of backups' => sub {
     my $log  = messages(sub {
         SampleBackups::write_text($list, "\0" x 100);
         next_check();
-        is(names("/$_/locked"), 'error ' . -EIO(), "/$_") foreach ( qw(all versions) );
+        is(names("/$_/locked"), 'error ' . -EIO(), "/$_") foreach ( qw(all all-by-time versions) );
         unlike(names('/latest'), qr/locked/, 'no latest backup');
     });
     like($log, qr/the list of backups of locked is damaged: /, 'message');
@@ -943,10 +952,11 @@ subtest 'errors' => sub {
 
 subtest 'backups with the same start time' => sub {
     my $date = strftime('%Y-%m-%dT%H:%M:%S', localtime($Start));
-    my @names = sort(0, 1, 'latest', 'oldest', $date, "${date}_");
-    is(names('/all/special'), "@names", 'names');
-    is(target("/all/special/$date"),    '0', 'first');
-    is(target("/all/special/${date}_"), '1', 'second');
+    my $dir  = '/all-by-time/special';
+    is(names($dir), "$date ${date}_ latest oldest", 'names');
+    is(target("$dir/$date"),    '../../all/special/0', 'first');
+    is(target("$dir/${date}_"), '../../all/special/1', 'second');
+    is(target("$dir/latest"),   "${date}_",            'latest');
     is(target("/versions/special/home/linked/${date}_"), '../../../../all/special/1/home/linked',
         'same name in /versions');
 };

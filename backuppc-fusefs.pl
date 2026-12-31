@@ -56,7 +56,8 @@
 #     replaced files.
 #   - Direct access to the latest and oldest completed backup of every host through /latest and
 #     /oldest. Partial backups and backups in progress are skipped.
-#   - ISO 8601 names for backups, without spaces (2026-12-29T12:00:00).
+#   - Backups by number in /all, and by start time in /all-by-time, with ISO 8601 names that do
+#     not contain spaces (2026-12-29T12:00:00).
 #   - Host directories carry the date of the latest completed backup.
 #   - Support for numeric user and group IDs in the ACLs of tar backups.
 #   - MD5 checksum of every file as an extended attribute, without reading the file.
@@ -77,31 +78,46 @@
 #
 # Mount layout
 #
+#   In backuppcfs.pl, the hosts were located at the mount point itself, and the directory of each
+#   host contained its backups both by number and by start time.
+#
 #   MOUNTPOINT
-#   |-- all
-#   |   `-- HOST                                   (backuppcfs.pl: MOUNTPOINT/HOST)
-#   |       |-- 0                                  oldest backup
+#   |-- all                                      all backups by number
+#   |   `-- HOST
+#   |       |-- 0                                oldest backup, with all of its files
+#   |       |   |-- etc
+#   |       |   |-- home
+#   |       |   `-- ...
 #   |       |-- ...
 #   |       |-- 2467
-#   |       |-- 2468                               latest backup
-#   |       |-- 2021-01-03T10:11:14 -> 0           backups by start time
-#   |       |-- ...
-#   |       |-- 2026-12-28T12:00:00 -> 2467
-#   |       |-- 2026-12-29T12:00:00 -> 2468
+#   |       |-- 2468                             latest backup, with all of its files
 #   |       |-- oldest -> 0
 #   |       `-- latest -> 2468
-#   |-- latest
-#   |   `-- HOST -> ../all/HOST/2468               latest completed backup of each host
-#   |-- oldest
-#   |   `-- HOST -> ../all/HOST/0                  oldest completed backup of each host
-#   |-- versions
+#   |-- all-by-time                              all backups by start time
+#   |   `-- HOST
+#   |       |-- 2021-01-03T10:11:14 -> ../../all/HOST/0
+#   |       |-- ...
+#   |       |-- 2026-12-28T12:00:00 -> ../../all/HOST/2467
+#   |       |-- 2026-12-29T12:00:00 -> ../../all/HOST/2468
+#   |       |-- oldest -> 2021-01-03T10:11:14
+#   |       `-- latest -> 2026-12-29T12:00:00
+#   |-- latest                                   latest completed backup of each host
+#   |   `-- HOST -> ../all/HOST/2468
+#   |-- oldest                                   oldest completed backup of each host
+#   |   `-- HOST -> ../all/HOST/0
+#   |-- versions                                 distinct versions of each file
 #   |   `-- HOST
 #   |       `-- etc
-#   |           `-- fstab                          distinct versions of /etc/fstab
+#   |           `-- fstab
 #   |               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
 #   |               |-- 2021-04-20T11:00:01 -> ../../../../all/HOST/112/etc/fstab
 #   |               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
-#   `-- versions-metadata                          the same for changes of permissions etc.
+#   `-- versions-metadata                        changes of permissions etc. of each file
+#       `-- HOST
+#           `-- etc
+#               `-- fstab
+#                   |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
+#                   `-- 2024-08-15T12:00:03 -> ../../../../all/HOST/1530/etc/fstab
 #
 # Command line options
 #
@@ -122,15 +138,16 @@
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
-#   0.9.4   2026-12-30   Renamed /versions-attributes to /versions-metadata. Added the mount
-#                        option nofail, and documented mounting by means of /etc/fstab. Added
-#                        an optional systemd service. Setuid programs and device files in the
-#                        backups never take effect, not even if /etc/fstab is used. Damaged
-#                        lists of backups, symlinks and device files result in an error.
-#                        Changes of device files are listed in /versions. A failure to mount
-#                        is also reported in the exit status with --foreground. The program
-#                        is no longer terminated if its messages cannot be delivered. The
-#                        filesystem is also unmounted on systems without fusermount when the
+#   0.9.4   2026-12-30   Renamed /versions-attributes to /versions-metadata. The symlinks named
+#                        after the start time of a backup are now in /all-by-time instead of
+#                        /all. Added the mount option nofail, and documented mounting by means
+#                        of /etc/fstab. Added an optional systemd service. Setuid programs and
+#                        device files in the backups never take effect, not even if /etc/fstab
+#                        is used. Damaged lists of backups, symlinks and device files result in
+#                        an error. Changes of device files are listed in /versions. A failure to
+#                        mount is also reported in the exit status with --foreground. The
+#                        program is no longer terminated if its messages cannot be delivered.
+#                        The filesystem is also unmounted on systems without fusermount when the
 #                        program is terminated. The IDs of users and groups in the ACLs of tar
 #                        backups are looked up only once. Directories no longer appear empty if
 #                        BackupPC replaces their list of files at the same time, or if an
@@ -208,35 +225,59 @@ The filesystem is always mounted read-only, and the program never modifies the b
 =head2 Filesystem layout
 
   MOUNTPOINT
-  |-- all
+  |-- all                                      all backups by number
   |   `-- HOST
-  |       |-- 0                                  oldest backup
+  |       |-- 0                                oldest backup, with all of its files
+  |       |   |-- etc
+  |       |   |-- home
+  |       |   `-- ...
   |       |-- ...
   |       |-- 2467
-  |       |-- 2468                               latest backup
-  |       |-- 2021-01-03T10:11:14 -> 0           backups by start time
-  |       |-- ...
-  |       |-- 2026-12-28T12:00:00 -> 2467
-  |       |-- 2026-12-29T12:00:00 -> 2468
+  |       |-- 2468                             latest backup, with all of its files
   |       |-- oldest -> 0
   |       `-- latest -> 2468
-  |-- latest
-  |   `-- HOST -> ../all/HOST/2468               latest completed backup of each host
-  |-- oldest
-  |   `-- HOST -> ../all/HOST/0                  oldest completed backup of each host
-  |-- versions
+  |-- all-by-time                              all backups by start time
+  |   `-- HOST
+  |       |-- 2021-01-03T10:11:14 -> ../../all/HOST/0
+  |       |-- ...
+  |       |-- 2026-12-28T12:00:00 -> ../../all/HOST/2467
+  |       |-- 2026-12-29T12:00:00 -> ../../all/HOST/2468
+  |       |-- oldest -> 2021-01-03T10:11:14
+  |       `-- latest -> 2026-12-29T12:00:00
+  |-- latest                                   latest completed backup of each host
+  |   `-- HOST -> ../all/HOST/2468
+  |-- oldest                                   oldest completed backup of each host
+  |   `-- HOST -> ../all/HOST/0
+  |-- versions                                 distinct versions of each file
   |   `-- HOST
   |       `-- etc
-  |           `-- fstab                          distinct versions of /etc/fstab
+  |           `-- fstab
   |               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
   |               |-- 2021-04-20T11:00:01 -> ../../../../all/HOST/112/etc/fstab
   |               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
-  `-- versions-metadata
+  `-- versions-metadata                        changes of permissions etc. of each file
       `-- HOST
           `-- etc
-              `-- fstab                          changes of the metadata of /etc/fstab
+              `-- fstab
                   |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
                   `-- 2024-08-15T12:00:03 -> ../../../../all/HOST/1530/etc/fstab
+
+Only F</all> contains the backups themselves. All other directories provide access to them through
+symlinks, so that every file has a single location. The following table shows which directory to
+use, relative to the mount point:
+
+  To access                          Use
+  --------------------------------   -------------------------------------------------
+  a backup by its number             all/HOST/2467/etc/fstab
+  a backup by its date               all-by-time/HOST/2026-12-28T12:00:00/etc/fstab
+  the latest completed backup        latest/HOST/etc/fstab
+  the oldest completed backup        oldest/HOST/etc/fstab
+  the versions of a file             versions/HOST/etc/fstab/
+  the changes of its permissions     versions-metadata/HOST/etc/fstab/
+
+Shell patterns select backups of a certain day or month:
+
+  $ ls -l /mnt/backups/all-by-time/myhost/2026-12-28*/etc/fstab
 
 F</versions> and F</versions-metadata> are described in L</FILE VERSIONS>. Backup times are
 local times in ISO 8601 format. If several backups of a host have the same local start time,
@@ -254,8 +295,8 @@ appended to the names of files that already exist in a preceding share.
 
 The symlinks named F<latest> and F<oldest>, and those in F</latest> and F</oldest>, refer to
 completed backups only. Partial backups and backups in progress are skipped, because files can be
-missing from them. They remain accessible by number and date. A host without a completed backup
-does not have these symlinks.
+missing from them. They remain accessible by number and start time. A host without a completed
+backup does not have these symlinks.
 
 The modification time of a host directory is the time of its latest completed backup, and that of
 a backup directory is the time at which the backup started.
@@ -398,7 +439,7 @@ Restore a directory except for some files, and retain the replaced files under a
 Restore only files that are missing, from the backup of a certain date:
 
   rsync -aHAX --ignore-existing \
-      /mnt/backups/all/myhost/2026-12-28T12:00:00/home/user/ /home/user/
+      /mnt/backups/all-by-time/myhost/2026-12-28T12:00:00/home/user/ /home/user/
 
 Restore a directory to another system through SSH, as root and with the original numeric user and
 group IDs:
@@ -502,9 +543,9 @@ list of attributes, as B<cp -a> and B<rsync -X> would otherwise add it to restor
   -V, --version                           Display the program version
 
 The upper directories are those that are not part of a backup: the mount point, F</all>,
-F</latest>, F</oldest>, F</versions>, F</versions-metadata> and the host directories. All
-access to the backups passes through them. Files in a backup always retain their original
-owner, group and permissions.
+F</all-by-time>, F</latest>, F</oldest>, F</versions>, F</versions-metadata> and the host
+directories. All access to the backups passes through them. Files in a backup always retain their
+original owner, group and permissions.
 
 =over 4
 
@@ -934,7 +975,7 @@ This is the default of FUSE. See L</MOUNT OPTIONS> for B<allow_root> and B<allow
 The program was terminated without unmounting, for example with SIGKILL. Remove the mount with
 C<fusermount -u -z> I<mountpoint>, and mount again.
 
-=item rsync does not follow the symlinks in F</latest> or F</oldest>
+=item rsync does not follow the symlinks in F</all-by-time>, F</latest> or F</oldest>
 
 Recent versions of rsync that are run by root refuse to follow symlinks that belong to another user.
 Specify the directory of the backup, such as F</mnt/backups/all/myhost/2468/etc/>, instead.
@@ -1387,6 +1428,7 @@ sub is_selected
 #   target      Virtual symlink: the target
 #   list        Top-level directory: its name, as used by load_hosts()
 #   host        Host directory: the name of the host
+#   byTime      Host directory: true if it lists the backups by start time instead of number
 #   backup      Backup directory: the record of the backup in the 'backups' file
 #   layers      Directory in a backup: the sources of its contents, see DIRECTORY LOADING
 #   tree        Directory in a backup: the tree of shares located below it
@@ -1885,13 +1927,13 @@ my %Histories = (
 # Load the root directory.
 sub load_root
 {
-    my @names   = (qw(all latest oldest), keys(%Histories));
+    my @names   = (qw(all all-by-time latest oldest), keys(%Histories));
     my %entries = map { $_ => virtual_dir(undef, list => $_) } @names;
     return {entries => \%entries};
 }
 
 # Load one of the top-level directories, which contain an entry for each host: a directory in
-# "all" and the histories, or a symlink to a backup in "latest" and "oldest".
+# "all", "all-by-time" and the histories, or a symlink to a backup in "latest" and "oldest".
 sub load_hosts
 {
     my($list) = @_;
@@ -1908,27 +1950,35 @@ sub load_hosts
             my $backup = host_state($host)->{$list} or next;
             $entries{$host} = virtual_link("../all/$host/$backup->{num}", $backup->{startTime});
         } else {
-            my @extra = $Histories{$list} ? (history => $list, versions => '') : ();
-            $entries{$host} = virtual_dir(undef, host => $host, @extra);
+            my @kind =
+              $Histories{$list}
+              ? (history => $list, versions => '')
+              : (byTime => $list eq 'all-by-time');
+            $entries{$host} = virtual_dir(undef, host => $host, @kind);
         }
     }
     return {entries => \%entries, volatile => $links};
 }
 
-# Load a host directory, which contains the backups and the symlinks to them.
+# Load a host directory. It contains the backups under their numbers or, in "all-by-time", symlinks
+# to them that are named after their start times. In both cases, the symlinks "oldest" and "latest"
+# refer to entries of the same directory.
 sub load_host
 {
-    my($state) = @_;
+    my($state, $by_time) = @_;
+    my $key = $by_time ? 'dateName' : 'num';
     my %entries;
 
     foreach my $backup ( @{$state->{backups}} ) {
         my($num, $start) = @{$backup}{qw(num startTime)};
-        $entries{$num} = virtual_dir($start, backup => $backup);
-        $entries{$backup->{dateName}} = virtual_link($num, $start);
+        $entries{$backup->{$key}} =
+          $by_time
+          ? virtual_link("../../all/$state->{host}/$num", $start)
+          : virtual_dir($start, backup => $backup);
     }
     foreach my $name ( qw(oldest latest) ) {
         my $backup = $state->{$name} or next;
-        $entries{$name} = virtual_link($backup->{num}, $backup->{startTime});
+        $entries{$name} = virtual_link($backup->{$key}, $backup->{startTime});
     }
     return {entries => \%entries};
 }
@@ -2260,7 +2310,7 @@ sub load_contents
     my($state, $entry, $parent, $name) = @_;
 
     return load_versions($state, @{$entry}{qw(history versions)}) if ( $entry->{history} );
-    return load_host($state) if ( defined($entry->{host}) );
+    return load_host($state, $entry->{byTime}) if ( defined($entry->{host}) );
     return load_backup($state, $entry->{backup}) if ( $entry->{backup} );
     my $layers = child_layers($parent, $name, $entry);
     return load_layers($state, $parent->{backup}, $layers, $entry->{tree});

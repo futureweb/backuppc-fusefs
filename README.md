@@ -32,27 +32,55 @@ empty files named `LOCK`; see the section LIMITATIONS of the manual.
 
 ```
 MOUNTPOINT
-|-- all
+|-- all                                      all backups by number
 |   `-- HOST
-|       |-- 0                                  oldest backup
+|       |-- 0                                oldest backup, with all of its files
+|       |   |-- etc
+|       |   |-- home
+|       |   `-- ...
 |       |-- ...
-|       |-- 2468                               latest backup
-|       |-- 2026-12-29T12:00:00 -> 2468        backups by start time
-|       |-- ...
+|       |-- 2467
+|       |-- 2468                             latest backup, with all of its files
 |       |-- oldest -> 0
 |       `-- latest -> 2468
-|-- latest
-|   `-- HOST -> ../all/HOST/2468               latest completed backup of each host
-|-- oldest
-|   `-- HOST -> ../all/HOST/0                  oldest completed backup of each host
-|-- versions
+|-- all-by-time                              all backups by start time
+|   `-- HOST
+|       |-- 2021-01-03T10:11:14 -> ../../all/HOST/0
+|       |-- ...
+|       |-- 2026-12-28T12:00:00 -> ../../all/HOST/2467
+|       |-- 2026-12-29T12:00:00 -> ../../all/HOST/2468
+|       |-- oldest -> 2021-01-03T10:11:14
+|       `-- latest -> 2026-12-29T12:00:00
+|-- latest                                   latest completed backup of each host
+|   `-- HOST -> ../all/HOST/2468
+|-- oldest                                   oldest completed backup of each host
+|   `-- HOST -> ../all/HOST/0
+|-- versions                                 distinct versions of each file
 |   `-- HOST
 |       `-- etc
-|           `-- fstab                          distinct versions of /etc/fstab
+|           `-- fstab
 |               |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
+|               |-- 2021-04-20T11:00:01 -> ../../../../all/HOST/112/etc/fstab
 |               `-- 2025-05-27T16:48:39 -> ../../../../all/HOST/1817/etc/fstab
-`-- versions-metadata                          the same for changes of permissions etc.
+`-- versions-metadata                        changes of permissions etc. of each file
+    `-- HOST
+        `-- etc
+            `-- fstab
+                |-- 2021-01-03T10:11:14 -> ../../../../all/HOST/0/etc/fstab
+                `-- 2024-08-15T12:00:03 -> ../../../../all/HOST/1530/etc/fstab
 ```
+
+Only `/all` contains the backups themselves. All other directories provide access to them through
+symlinks:
+
+| To access | Use |
+|---|---|
+| a backup by its number | `all/HOST/2467/etc/fstab` |
+| a backup by its date | `all-by-time/HOST/2026-12-28T12:00:00/etc/fstab` |
+| the latest completed backup | `latest/HOST/etc/fstab` |
+| the oldest completed backup | `oldest/HOST/etc/fstab` |
+| the versions of a file | `versions/HOST/etc/fstab/` |
+| the changes of its permissions | `versions-metadata/HOST/etc/fstab/` |
 
 ## Requirements
 
@@ -76,6 +104,7 @@ sudo install -m 755 backuppc-fusefs.pl /usr/local/bin/
 ```
 backuppc-fusefs.pl /mnt/backups                          # mount
 ls /mnt/backups/latest/myhost/etc                        # browse the latest backup
+ls /mnt/backups/all-by-time/myhost                       # list the backups by start time
 ls -l /mnt/backups/versions/myhost/etc/fstab             # list all versions of a file
 ls -lL /mnt/backups/versions-metadata/myhost/etc/fstab   # list all changes of its permissions
 grep -l word /mnt/backups/versions/myhost/etc/fstab/*    # find the versions that contain a word
@@ -159,7 +188,7 @@ sudo rm /etc/systemd/system/backuppc-fusefs.service
 ## Differences from backuppcfs.pl
 
 This is a complete rewrite of `backuppcfs.pl`. Hosts are now located in `MOUNTPOINT/all` instead of
-`MOUNTPOINT`.
+`MOUNTPOINT`, and the symlinks named after the start time of a backup in `MOUNTPOINT/all-by-time`.
 
 Elapsed time in seconds for a directory tree of about 161,000 files and directories in a full
 backup, unless stated otherwise (version 0.9.3, median of three runs, new mount for each run):
