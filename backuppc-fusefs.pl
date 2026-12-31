@@ -994,8 +994,7 @@ use constant {
     WAIT_ATTEMPTS  => 20,           # attempts to wait for a change of the list of backups
     WAIT_INTERVAL  => 0.1,          # seconds between these attempts
     RETRY_TIME     => 10,           # seconds until an incomplete directory is reloaded
-    REFRESH_TIME   => 10,           # seconds for which refreshed attributes are considered current
-    MAX_REFRESHED  => 1000,         # maximum number of remembered files with refreshed attributes
+    MAX_REPORTED   => 4000,         # maximum number of files with remembered attributes
     MAX_HARDLINKS  => 10,           # maximum length of a chain of BackupPC 3 hardlinks
     INODE_FILES    => 768,          # maximum number of cached files with attributes by inode
     NODE_LINKS     => 10,           # references to entries that need as much memory as one node
@@ -2504,6 +2503,10 @@ sub acl_from_rsync
 # All operations return a negative error number on failure.
 #------------------------------------------------------------------------------------------
 
+# Attributes that the kernel has received for files that can change: path => reference to a string, see
+# needs_refresh()
+my $Reported = new_cache(\MAX_REPORTED);
+
 # Return the attributes of a file.
 sub fuse_getattr
 {
@@ -2511,6 +2514,12 @@ sub fuse_getattr
 
     my($entry, $dir) = find_entry($path);
     return -ENOENT() if ( !$entry );
+    my $reported = cached($Reported, $path);
+    if ( $reported || can_change($dir->{backup}) ) {
+        my $version = attribute_version($entry);
+        $reported = \$version if ( !$reported || $$reported ne $version );
+        remember($Reported, $path, $reported, 1);
+    }
     return entry_stat($path, $entry, $dir);
 }
 
@@ -2559,28 +2568,40 @@ sub fuse_readdir
 my $OpenFiles    = 0;
 my $MaxOpenFiles = max(1, (POSIX::sysconf(POSIX::_SC_OPEN_MAX()) || 1024) - RESERVED_FILES);
 
-my %Refreshed;    # path => time at which the kernel was requested to refresh the attributes
+# Return true if the attributes of the files in a backup can differ from those that the kernel has
+# cached. Files change only while a backup is in progress, or if BackupPC continues a partial backup.
+sub can_change
+{
+    my($backup) = @_;
+    return 0 if ( !$backup );
 
-# Return true if the kernel may have outdated attributes of a file, and has not been requested to
-# refresh them.
+    my($timeout) = ($MountOptions{attr_timeout} // '') =~ /([\d.]+)/;
+    $timeout = 1 + int($timeout // 1);
+    return $backup->{type} =~ /^(?:partial|active)$/ || time - $backup->{changed} <= $timeout;
+}
+
+# Return a string that identifies the version of a file.
+sub attribute_version
+{
+    my($entry) = @_;
+
+    return join('/', map { $_ // '' } @{$entry}{qw(size mtime digest)});
+}
+
+# Return true if the kernel may have outdated attributes of a file.
 #
-# The files of a backup change only while it is in progress, or if BackupPC continues a partial
-# backup. If a file has grown, applications would read it only up to the previous size until
-# attr_timeout expires. If opening a file fails with ESTALE, the kernel refreshes the attributes and
-# repeats the operation, which applications do not notice.
+# If a file has grown, applications would read it only up to the previous size until attr_timeout
+# expires. If opening a file fails with ESTALE, the kernel requests the attributes and repeats the
+# operation, which applications do not notice. As the kernel repeats it only once, the second attempt
+# must succeed, even if many other files are opened in the meantime. The version that the kernel has
+# received is therefore remembered in fuse_getattr(), immediately before the second attempt.
 sub needs_refresh
 {
-    my($path, $backup) = @_;
-    my $now = time;
+    my($path, $entry, $backup) = @_;
+    return 0 if ( !can_change($backup) );
 
-    my($timeout) = ($MountOptions{attr_timeout} // '') =~ /(\d+)/;
-    return 0
-      if ( $backup->{type} !~ /^(?:partial|active)$/
-        && $now - $backup->{changed} > ($timeout // 1) );
-    return 0 if ( $now - ($Refreshed{$path} || 0) < REFRESH_TIME );
-    %Refreshed = () if ( keys(%Refreshed) >= MAX_REFRESHED );
-    $Refreshed{$path} = $now;
-    return 1;
+    my $reported = cached($Reported, $path);
+    return !$reported || $$reported ne attribute_version($entry);
 }
 
 # Open a file. The file handle is a hash with the following keys:
@@ -2594,7 +2615,7 @@ sub fuse_open
 
     my($entry, $dir) = find_entry($path);
     return -ENOENT() if ( !$entry );
-    return -ESTALE() if ( $dir->{backup} && needs_refresh($path, $dir->{backup}) );
+    return -ESTALE() if ( needs_refresh($path, $entry, $dir->{backup}) );
     return (0, {}) if ( !$entry->{size} && !$entry->{damaged} );
     return -EMFILE() if ( $OpenFiles >= $MaxOpenFiles );
     my $zio = open_contents($entry);

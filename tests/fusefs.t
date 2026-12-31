@@ -297,14 +297,16 @@ sub attributes
     };
 }
 
-# Open a file. If the program requests a refresh of the attributes, repeat the operation, as the
-# kernel does.
+# Open a file. If the program requests a refresh of the attributes, request them and repeat the
+# operation, as the kernel does.
 sub open_file
 {
     my($path) = @_;
 
     my @result = $Fuse{open}->($path, 0, {});
-    return $result[0] == -ESTALE() ? $Fuse{open}->($path, 0, {}) : @result;
+    return @result if ( $result[0] != -ESTALE() );
+    attributes($path);
+    return $Fuse{open}->($path, 0, {});
 }
 
 sub contents
@@ -761,20 +763,37 @@ subtest 'backup is renamed' => sub {
 };
 
 subtest 'refreshed attributes' => sub {
-    my $notes = '/all/alpha/4/home/notes';
+    my $home  = '/all/alpha/4/home';
+    my $store = sub {
+        my($text) = @_;
+        unlink(glob("$Top/pc/alpha/4/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+        my %others = map { $_ => SampleBackups::file("$_\n") } 1 .. 1200;
+        SampleBackups::store($Bpc, 'alpha', 4,
+            {home => {'' => {notes => SampleBackups::file($text), %others}}});
+        SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3], {num => 4, endTime => length($text)});
+        next_check();
+    };
     my $status = sub {
-        my($status, $handle) = $Fuse{open}->($notes, 0, {});
-        $Fuse{release}->($notes, 0, $handle) if ( !$status );
+        my($name) = @_;
+        my($status, $handle) = $Fuse{open}->("$home/$name", 0, {});
+        $Fuse{release}->("$home/$name", 0, $handle) if ( !$status );
         return $status;
     };
-    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3], {num => 4, endTime => 5});
-    next_check();
-    $Elapsed += 10;
-    is($status->(), -ESTALE(), 'changed backup');
-    is($status->(), 0,         'second attempt');
+    $store->("changed\n");
+    is($status->('notes'), -ESTALE(), 'changed backup');
+    is(scalar(grep { $status->($_) != -ESTALE() } 1 .. 1200), 0, 'many other files are opened');
+    attributes("$home/notes");
+    is($status->('notes'), 0, 'second attempt');
+    is($status->('notes'), 0, 'opened again');
+    $store->("changed again\n");
+    is($status->('notes'), -ESTALE(), 'changed again within a short time');
     is((open_file('/all/alpha/0/etc/fstab'))[0], 0, 'unchanged backup');
     $Elapsed += 301;
-    is($status->(), 0, 'attributes have expired');
+    is($status->('notes'), 0, 'attributes have expired');
+    unlink(glob("$Top/pc/alpha/4/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+    SampleBackups::store($Bpc, 'alpha', 4, {home => {'' => {notes => SampleBackups::file("four\n")}}});
+    SampleBackups::backups($Bpc, 'alpha', @Backups[0 .. 3], {num => 4});
+    next_check();
 };
 
 # BackupPC changes the stored attributes while the program reads them.
