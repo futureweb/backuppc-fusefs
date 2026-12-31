@@ -30,6 +30,8 @@
 - An entry with an invalid ID in the ACL of a tar backup is left out.
 - Error messages start with the name of the program, and invalid options result in exit status 2.
   Documented the exit status in the manual.
+- Documented that this is a new program and not a drop-in replacement for `backuppcfs.pl`, and how
+  the paths correspond.
 - Documented that the BackupPC libraries execute Perl code in the lists of backups, so that
   `--topdir` requires data from a trusted source.
 - A stored ACL that is displayed as an ACL of the kernel can no longer be read under its original
@@ -128,4 +130,4 @@ Other changes:
 ## 0.9.0 (2026-12-29)
 
 Initial release. A new program, inspired by `backuppcfs.pl`; see the
-[README](README.md#differences-from-backuppcfspl) for the differences.
+[README](README.md#coming-from-backuppcfspl) for the differences.

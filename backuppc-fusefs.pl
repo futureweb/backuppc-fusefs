@@ -28,8 +28,9 @@
 #------------------------------------------------------------------------------------------
 # DIFFERENCES FROM BACKUPPCFS.PL
 #
-# This is a new program, inspired by backuppcfs.pl, with the following benefits and new
-# functionality.
+# This is a new program, not a new version of backuppcfs.pl. It is inspired by that program, but has
+# its own directory layout, features and defaults, and is not a drop-in replacement. Scripts that
+# use paths below the mount point of backuppcfs.pl have to be adapted.
 #
 # Performance
 #
@@ -78,8 +79,8 @@
 #
 # Mount layout
 #
-#   In backuppcfs.pl, the hosts were located at the mount point itself, and the directory of each
-#   host contained its backups both by number and by start time.
+#   All paths differ. In backuppcfs.pl, the hosts are located at the mount point itself, and the
+#   directory of each host contains its backups both by number and by start time.
 #
 #   MOUNTPOINT
 #   |-- all                                      all backups by number
@@ -121,7 +122,7 @@
 #
 # Command line options
 #
-#   Added:
+#   Options that backuppcfs.pl does not have:
 #     --topdir          Use the BackupPC data in another directory.
 #     --config-dir      Use the BackupPC configuration in another directory.
 #     --hosts           Include only the specified hosts.
@@ -129,7 +130,7 @@
 #     --man             Display the complete manual.
 #     -V, --version     Display the program version.
 #
-#   Changed:
+#   Options that behave differently:
 #     -c, --cache       The default cache size is 131072 nodes instead of 16384.
 #     -m, --mode        The mode is interpreted as octal, with or without a leading zero.
 #     -o fsname=NAME    The default filesystem name is backuppc-fusefs.
@@ -992,6 +993,21 @@ The stored data are damaged or cannot be read. The log contains the affected fil
 may be available in another backup; see L</FILE VERSIONS>.
 
 =back
+
+=head1 COMPATIBILITY
+
+This is a new program, not a new version of B<backuppcfs.pl>, and not a drop-in replacement for it.
+Scripts that use paths below the mount point of B<backuppcfs.pl> have to be adapted:
+
+  backuppcfs.pl                      backuppc-fusefs.pl
+  --------------------------------   -------------------------------------------------
+  HOST/2468                          all/HOST/2468
+  HOST/2026-12-29 12:00:00           all-by-time/HOST/2026-12-29T12:00:00
+  HOST/latest                        latest/HOST or all/HOST/latest
+  HOST/oldest                        oldest/HOST or all/HOST/oldest
+
+The options of B<backuppcfs.pl> are accepted, but some of them behave differently. The comments at
+the top of the source code describe the differences in detail.
 
 =head1 AUTHOR
 

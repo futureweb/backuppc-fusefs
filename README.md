@@ -8,6 +8,11 @@ that they can be searched, compared and restored with standard tools such as `ls
 ownership, permissions, modification times, symlinks, extended attributes and ACLs. Every backup
 appears as a complete directory tree, including incremental backups.
 
+**This is a new program, not a new version of `backuppcfs.pl`.** It is inspired by that program, but
+has its own directory layout, features and defaults, and is not a drop-in replacement. Scripts that
+use paths below the mount point of `backuppcfs.pl` have to be adapted; see
+[Coming from backuppcfs.pl](#coming-from-backuppcfspl).
+
 **Status:** beta. Please report problems through the issue tracker. The program never modifies
 the backups. If the user who runs it has write access, the BackupPC libraries can create or update
 empty files named `LOCK`; see the section LIMITATIONS of the manual.
@@ -192,10 +197,22 @@ sudo systemctl disable --now backuppc-fusefs
 sudo rm /etc/systemd/system/backuppc-fusefs.service
 ```
 
-## Differences from backuppcfs.pl
+## Coming from backuppcfs.pl
 
-This is a new program, inspired by `backuppcfs.pl`. Hosts are located in `MOUNTPOINT/all` instead of
-`MOUNTPOINT`, and the symlinks named after the start time of a backup in `MOUNTPOINT/all-by-time`.
+All paths below the mount point differ:
+
+| backuppcfs.pl | backuppc-fusefs.pl |
+|---|---|
+| `HOST/2468` | `all/HOST/2468` |
+| `HOST/2026-12-29 12:00:00` | `all-by-time/HOST/2026-12-29T12:00:00` |
+| `HOST/latest` | `latest/HOST` or `all/HOST/latest` |
+| `HOST/oldest` | `oldest/HOST` or `all/HOST/oldest` |
+
+`latest` and `oldest` refer to completed backups only, and not to partial backups or backups in
+progress.
+
+The options of `backuppcfs.pl` are accepted, but some of them behave differently. In particular,
+`--mode` is always octal: `-m 750` and `-m 0750` are equivalent.
 
 Elapsed time in seconds for a directory tree of about 161,000 files and directories in a full
 backup, unless stated otherwise (version 0.9.3, median of three runs, new mount for each run):
@@ -211,7 +228,7 @@ backup, unless stated otherwise (version 0.9.3, median of three runs, new mount 
 New hosts and backups appear within seconds, without remounting. In `backuppcfs.pl`, they can take
 up to 22 and 11 hours, respectively.
 
-The comments at the top of the script list all differences.
+The comments at the top of the script describe the differences in detail.
 
 ## Tests
 
