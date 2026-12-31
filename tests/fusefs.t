@@ -940,6 +940,7 @@ subtest 'damaged contents' => sub {
     SampleBackups::store($Bpc, 'special', 1, {home => {'/blank' => {
         longer => SampleBackups::file("longer than recorded\n", size => 6),
         link   => SampleBackups::file('x' x 65537, type => BPC_FTYPE_SYMLINK, size => 65536),
+        late   => SampleBackups::file("late\n", mtime => 2**32 + 7),
     }}});
     unlink("$Data/1/fhome/fblank/attrib") or die("Can't remove the attributes: $!\n");
     discard_cache();
@@ -948,6 +949,7 @@ subtest 'damaged contents' => sub {
         is(contents("$home/blank/longer", 6), -EIO(), 'the same, read up to the recorded size');
         is(target("$home/blank/link"), -EIO(), 'target of a symlink');
     });
+    is_deeply(attributes("$home/blank/late")->{mtime}, [2**32 + 7, 0], 'time after January 2038');
     unlink(glob("$Data/1/fhome/fblank/attrib*")) or die("Can't remove the attributes: $!\n");
     SampleBackups::write_text("$Data/1/fhome/fblank/attrib", '');
     discard_cache();

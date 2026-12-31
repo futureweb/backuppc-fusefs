@@ -988,6 +988,7 @@ use constant {
     SKIP_CHUNK     => 1 << 20,      # maximum number of bytes to skip in one read
     MAX_LINK_DATA  => 65536,        # maximum size of a symlink target or device number
     MAX_ID         => 0xFFFFFFFE,   # largest valid uid or gid
+    MAX_TIME       => 0x7FFFFFFF,   # largest time that the Fuse module accepts as a number
     LOG_INTERVAL   => 600,          # seconds until an identical message is logged again
     LOG_MEMORY     => 1000,         # number of logged messages to remember
     MAX_ATTEMPTS   => 5,            # attempts to load a directory while the backups change
@@ -1441,7 +1442,7 @@ sub host_mtime
     my($host) = @_;
 
     my $latest = host_state($host)->{latest};
-    return $latest->{startTime} if ( $latest );
+    return $latest->{startTime} || 0 if ( $latest );
     return (stat($Bpc->ConfDir() . "/hosts"))[9] || 0;
 }
 
@@ -1467,6 +1468,10 @@ sub entry_stat
     my $mtime  = defined($entry->{mtime}) ? $entry->{mtime} : current_mtime($entry);
     my $nlinks = $entry->{nlinks} || 1;
     my $rdev   = 0;
+
+    # The Fuse module converts a number to 32 bits, which ends in January 2038. This does not apply to
+    # a pair of seconds and nanoseconds.
+    $mtime = [$mtime, 0] if ( $mtime > MAX_TIME );
 
     if ( $type == BPC_FTYPE_DIR ) {
         # A link count of 1 indicates that the number of subdirectories is unknown. Determining
