@@ -168,6 +168,7 @@ subtest 'restore with rsync' => sub {
       if ( !grep { -x "$_/rsync" } split(/:/, $ENV{PATH}) );
     my $target  = "$Copy/restore";
     my @command = ('rsync', '-aHAX', '--no-owner', '--no-group', '--itemize-changes');
+    push(@command, '--filter=-x security.selinux');    # cannot be removed from the restored files
     my $restore = sub {
         open(my $rsync, '-|', @command, @_, "$Data/data/", "$target/")
           or die("Can't run rsync: $!\n");

@@ -1168,13 +1168,18 @@ subtest 'extended attributes' => sub {
     is($md5->('/latest/alpha'),                -ENODATA(),             'virtual symlink');
     is_deeply([$Fuse{listxattr}->('/all/alpha/0/etc/fstab')], [0], 'not listed');
     is($md5->('/all/special/1/home/lost'), -ENODATA(), 'hardlink whose attributes are missing');
-    my $entry = SampleBackups::file("x\n", xattr => {'user.backuppc.md5' => 'original'});
+    my $entry = SampleBackups::file("x\n", xattr => {
+        'user.backuppc.md5' => 'original', 'security.selinux' => 'label',
+    });
     SampleBackups::store($Bpc, 'flux', 9, {home => {'/files' => {x => $entry}}});
     unlink(glob("$Top/pc/flux/9/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
     SampleBackups::store($Bpc, 'flux', 9, {home => {'' => {files => SampleBackups::directory()}}});
     SampleBackups::backups($Bpc, 'flux', {num => 9});
     next_check();
     is($md5->('/all/flux/9/home/files/x'), 'original', 'stored attribute with the same name');
+    my @names = $Fuse{listxattr}->('/all/flux/9/home/files/x');
+    is_deeply(\@names, [has_selinux() ? () : 'security.selinux', 'user.backuppc.md5', 0],
+        'SELinux label only listed if the kernel does not replace it');
 
     is_deeply([$Fuse{listxattr}->('/all/special/1/home/acl')], ['system.posix_acl_access', 0],
         'converted ACL listed instead of the stored one');

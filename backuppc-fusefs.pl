@@ -421,6 +421,13 @@ B<--numeric-ids> of rsync to restore the files of another system.
 
 =item *
 
+SELinux labels are not displayed if SELinux is active on the system on which the backups are mounted,
+because the kernel would replace them by the label of the filesystem. In this case, add the option
+B<--filter='-x security.selinux'> to B<rsync -X>, and assign the labels to the restored files with
+restorecon(8).
+
+=item *
+
 The option B<--delete> of rsync also removes files that were created after the backup. Preview its
 effect with B<-n>.
 
@@ -3008,14 +3015,26 @@ sub fuse_release
     return 0;
 }
 
-# Return the names of the extended attributes of a file.
+# Return true if SELinux is active. The kernel then does not request the attribute security.selinux, but
+# returns the label that applies to the whole filesystem.
+sub has_selinux
+{
+    open(my $fh, '<', '/proc/filesystems') or return 0;
+    return !!grep { /\bselinuxfs$/ } <$fh>;
+}
+my $HasLabels = has_selinux();
+
+# Return the names of the extended attributes of a file. A stored SELinux label is left out if the
+# kernel would return another one, which applications would assign to restored files.
 sub fuse_listxattr
 {
     my($path) = @_;
 
     my($entry) = find_entry($path);
     return -ENOENT() if ( !$entry );
-    return (sort(keys(%{visible_xattrs($entry)})), 0);
+    my $xattrs = visible_xattrs($entry);
+    delete($xattrs->{'security.selinux'}) if ( $HasLabels );
+    return (sort(keys(%$xattrs)), 0);
 }
 
 # Return the MD5 checksum of a regular file in hexadecimal format, or undef if it is not known.
