@@ -1191,7 +1191,7 @@ sub file_signature
 {
     my($file) = @_;
 
-    my @s = stat($file);
+    my @s = Time::HiRes::stat($file);
     return @s ? join('.', @s[1, 7, 9, 10]) : 'missing';    # inode, size, mtime, ctime
 }
 
@@ -1290,7 +1290,8 @@ sub read_backup_list
         my @backups   = $Bpc->BackupInfoRead($state->{host});
         my $is_stable = $signature eq file_signature($file)
           && ($signature ne 'missing' || !-e "$file.old");
-        return ($signature, $written, @backups) if ( $is_stable || $attempt >= WAIT_ATTEMPTS );
+        return ($signature, $written, @backups)
+          if ( $is_stable || $state->{error} || $attempt >= WAIT_ATTEMPTS );
         select(undef, undef, undef, WAIT_INTERVAL);
     }
 }
@@ -1302,10 +1303,11 @@ sub backup_list_error
     my($state) = @_;
 
     my $file = "$state->{location}/backups";
-    return 0 if ( open(my $fh, '<', $file) || $! == ENOENT );
+    return 0 if ( open(my $fh, '<', $file) );
+    return 0 if ( $! == ENOENT && !-e "$file.old" );    # a new host
     my $error = $! + 0;
     log_error("can't read the list of backups of $state->{host}: $file: $!");
-    return $error;
+    return $error == ENOENT ? EIO : $error;
 }
 
 # If BackupPC is renaming a backup, wait for the update of the backup list.
@@ -1316,7 +1318,7 @@ sub backup_list_error
 sub await_renaming
 {
     my($state, $backup) = @_;
-    return if ( $backup != $state->{backups}[-1] || $backup->{type} eq 'active' );
+    return if ( $backup != $state->{backups}[-1] );
 
     # The new name of the directory is a number that is not in the list yet.
     my $generation = $state->{generation};
@@ -2282,11 +2284,11 @@ sub load_layers
         my $stored = stored_files($state, $backup, $share, $path);
         my $files  = $stored->{entries};
         $status{$_} ||= $stored->{$_} foreach ( qw(uncertain expires) );
-        foreach my $name ( keys(%$files) ) {
+        foreach my $name ( sort(keys(%$files)) ) {
             add_entry(\%entries, $name, {%{$files->{$name}}, layers => [[$share, "$path/$name"]]});
         }
     }
-    foreach my $name ( keys(%$below) ) {
+    foreach my $name ( sort(keys(%$below)) ) {
         my $node = $below->{$name};
         my %own  = $node->{entry} ? (%{$node->{entry}}, share => 1) : ();
         my $new  = virtual_dir(
@@ -2427,7 +2429,7 @@ sub same_contents
     my($first, $second) = @_;
 
     return 0 if ( $first->{type} != $second->{type} || $first->{size} != $second->{size} );
-    return 1 if ( $first->{size} == 0 );
+    return 1 if ( $first->{size} == 0 && $first->{type} == BPC_FTYPE_FILE );
     if ( length($first->{digest} // '') && length($second->{digest} // '') ) {
         return $first->{digest} eq $second->{digest};
     }
@@ -2588,7 +2590,7 @@ sub resolve_hardlink
     my $share = child_layers($dir, $name, $entry)->[0][0];
     my $view  = host_state($dir->{host})->{view};
     foreach ( 1 .. MAX_HARDLINKS ) {
-        my $path = read_whole($entry);
+        (my $path = read_whole($entry)) =~ s{^(?:\.?/+)+}{};    # tar can store "./etc/fstab"
         $entry = $view->fileAttrib($dir->{backup}{num}, $share, "/$path")
           or die("the target of the hardlink is missing: /$path\n");
         return $entry if ( $entry->{type} != BPC_FTYPE_HARDLINK );
@@ -2637,7 +2639,9 @@ sub read_whole
     my $length = $zio->read(\my $data, MAX_LINK_DATA);
     my $rest   = $length > 0 ? $zio->read(\my $unused, 1) : 0;    # verifies the checksum
     $zio->close();
-    die("the stored contents are damaged\n") if ( $length < 0 || $rest );
+    my $is_wrong_link = $entry->{type} == BPC_FTYPE_SYMLINK && length($entry->{digest} // '')
+      && $length != $entry->{size};
+    die("the stored contents are damaged\n") if ( $length < 0 || $rest || $is_wrong_link );
     return $length ? $data : '';
 }
 
@@ -2792,6 +2796,7 @@ sub acl_from_rsync
     return if ( length($data) < 16 || length($data) % 8 );
     my($owner, $group, $mask, $other, @named) = unpack('V*', $data);
     if ( defined($mode) ) {
+        $mode &= 0777;    # otherwise, the setgid bit could result in the value RSYNC_ACL_UNSET
         $owner = $mode >> 6 if ( $owner == RSYNC_ACL_UNSET );
         $group = $mode >> 3 if ( $group == RSYNC_ACL_UNSET );
         $other = $mode      if ( $other == RSYNC_ACL_UNSET );
@@ -2799,7 +2804,7 @@ sub acl_from_rsync
         # The mask, which is required for specific users or groups, equals the group permissions of
         # the file mode. The stored value is unreliable: if the ACLs of several files differ only in
         # the mask, rsync transfers one of them, and BackupPC stores it for all of these files.
-        $mask = $mode >> 3 if ( $mask != RSYNC_ACL_UNSET || @named );
+        $mask = ($mode >> 3) & 7 if ( $mask != RSYNC_ACL_UNSET || @named );
     }
 
     my(@users, @groups);
@@ -2941,7 +2946,12 @@ sub fuse_open
     my($entry, $dir) = find_entry($path);
     return -ENOENT() if ( !$entry );
     return -ESTALE() if ( needs_refresh($path, $entry, $dir->{backup}) );
-    return (0, {}) if ( !$entry->{size} && !$entry->{damaged} );
+    if ( !$entry->{size} && !$entry->{damaged} ) {
+        my $digest = $entry->{digest} // '';
+        die("the contents of this empty file are not empty\n")
+          if ( $entry->{type} == BPC_FTYPE_FILE && $digest ne '' && $digest ne md5('') );
+        return (0, {});
+    }
     return -EMFILE() if ( $OpenFiles >= $MaxOpenFiles );
     my $zio = open_contents($entry);
     return -($! + 0 || EIO) if ( !defined($zio) );
@@ -2964,7 +2974,7 @@ sub fuse_read
 
     my $zio = $handle->{zio} or return '';
     if ( $handle->{position} > $offset ) {
-        $zio->rewind();
+        die("can't return to the beginning of the file\n") if ( $zio->rewind() < 0 );
         $handle->{position} = 0;
     }
     while ( 1 ) {
@@ -3013,7 +3023,7 @@ sub stored_md5
 {
     my($entry) = @_;
 
-    return if ( $entry->{type} != BPC_FTYPE_FILE );
+    return if ( $entry->{type} != BPC_FTYPE_FILE || $entry->{damaged} );
     return md5_hex('') if ( !$entry->{size} );
     return if ( !length($entry->{digest} // '') );
 
@@ -3029,9 +3039,9 @@ sub fuse_getxattr
 
     my($entry) = find_entry($path);
     return -ENOENT() if ( !$entry );
-    return stored_md5($entry) // -ENODATA() if ( $name eq MD5_ATTRIBUTE );
-    return -ENODATA() if ( !$entry->{xattr} );    # applies to most files
-    return visible_xattrs($entry)->{$name} // -ENODATA();
+    my $value = $entry->{xattr} ? visible_xattrs($entry)->{$name} : undef;
+    $value //= stored_md5($entry) if ( $name eq MD5_ATTRIBUTE );
+    return $value // -ENODATA();
 }
 
 # Return the filesystem statistics. Only the maximum name length and the block size are relevant.
@@ -3050,9 +3060,14 @@ sub guarded
 
     return sub {
         my @result = eval { $operation->(@_) };
-        return -$@->{errno} if ( ref($@) );
-        if ( $@ ne '' ) {
-            log_error("$name " . (defined($_[0]) ? $_[0] : '') . ": $@");
+        my $error  = $@;
+
+        # The library retains its messages until they are requested, which would require more and more
+        # memory.
+        log_error($_) foreach ( @{BackupPC::XS::Lib::logMsgGet() || []} );
+        return -$error->{errno} if ( ref($error) );
+        if ( $error ne '' ) {
+            log_error("$name " . (defined($_[0]) ? $_[0] : '') . ": $error");
             return -EIO();
         }
         # The Fuse module calls some operations in scalar context, which requires a single value.
@@ -3248,6 +3263,7 @@ sub check_access
 # default locations.
 sub open_backuppc
 {
+    local $ENV{PATH} = $ENV{PATH};    # new() replaces it by the setting MyPath of BackupPC
     my $bpc = BackupPC::Lib->new($TopDir, undef, $ConfDir // '', 1)
       or die("Can't read the BackupPC configuration\n");
 
@@ -3263,6 +3279,8 @@ sub open_backuppc
         my @settings = map { $_ // 0 } @{$bpc->{Conf}}{qw(HardLinkMax PoolV3Enabled XferLogLevel)};
         BackupPC::XS::Lib::ConfInit($bpc->TopDir(), @settings);
     }
+    BackupPC::XS::Lib::logLevelSet(0);    # only errors
+
     my $data = $bpc->TopDir() . '/pc';
     die("There are no BackupPC data in " . $bpc->TopDir() . ": can't read $data: $!\n")
       if ( !-d $data );

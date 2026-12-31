@@ -249,6 +249,7 @@ SampleBackups::store_v3($Bpc, 'old', 0, '/', {
         fstab  => {data => "old\n"},
         link   => {type => BPC_FTYPE_SYMLINK, data => 'fstab'},
         hard   => {type => BPC_FTYPE_HARDLINK, data => 'etc/fstab'},
+        dot    => {type => BPC_FTYPE_HARDLINK, data => './etc/fstab'},
         broken => {type => BPC_FTYPE_HARDLINK, data => 'etc/none'},
         loop   => {type => BPC_FTYPE_HARDLINK, data => 'etc/loop'},
     },
@@ -518,8 +519,8 @@ subtest 'hardlinks' => sub {
 
 subtest 'BackupPC 3' => sub {
     my $etc = '/all/old/0/etc';
-    is(names($etc), 'broken fstab hard link loop', 'full backup');
-    is(names('/all/old/1/etc'), 'broken fstab hard link loop', 'incremental backup');
+    is(names($etc), 'broken dot fstab hard link loop', 'full backup');
+    is(names('/all/old/1/etc'), 'broken dot fstab hard link loop', 'incremental backup');
     is(contents("$etc/fstab"), "old\n", 'contents');
     is(contents('/all/old/1/etc/fstab'), "changed\n", 'changed contents');
     is(target("$etc/link"), 'fstab', 'symlink');
@@ -531,6 +532,7 @@ subtest 'BackupPC 3' => sub {
     is($found->{size},    4,                         'size of the target');
     is($hard->[2][1],     $found->{inode},           'consistent inode number');
     is(contents("$etc/hard"), "old\n",               'contents of the target');
+    is(contents("$etc/dot"), "old\n",                'target that starts with a dot');
     is(contents('/all/old/1/etc/hard'), "changed\n", 'target in the incremental backup');
     my $text = messages(sub {
         is(attributes("$etc/broken")->{error}, -EIO(), 'hardlink without a target');
@@ -837,7 +839,6 @@ subtest 'attributes replaced while they are read' => sub {
     next_check();
 };
 
-
 # Return the entries of the directory "home" of backup $num of host "flux" or the error, followed by the
 # contents of the file "notes".
 sub flux
@@ -1105,6 +1106,8 @@ subtest 'damaged contents' => sub {
     SampleBackups::store($Bpc, 'special', 1, {home => {'/blank' => {
         longer => SampleBackups::file("longer than recorded\n", size => 6),
         link   => SampleBackups::file('x' x 65537, type => BPC_FTYPE_SYMLINK, size => 65536),
+        cut    => SampleBackups::file('tar', type => BPC_FTYPE_SYMLINK, size => 6),
+        zero   => SampleBackups::file("not empty\n", size => 0),
         late   => SampleBackups::file("late\n", mtime => 2**32 + 7),
     }}});
     unlink("$Data/1/fhome/fblank/attrib") or die("Can't remove the attributes: $!\n");
@@ -1112,7 +1115,8 @@ subtest 'damaged contents' => sub {
     messages(sub {
         is(contents("$home/blank/longer"), -EIO(), 'contents longer than the recorded size');
         is(contents("$home/blank/longer", 6), -EIO(), 'the same, read up to the recorded size');
-        is(target("$home/blank/link"), -EIO(), 'target of a symlink');
+        is(target("$home/blank/$_"), -EIO(), "target of a symlink ($_)") foreach ( qw(link cut) );
+        is(contents("$home/blank/zero"), 'error ' . -EIO(), 'empty file with contents');
     });
     is_deeply(attributes("$home/blank/late")->{mtime}, [2**32 + 7, 0], 'time after January 2038');
     unlink(glob("$Data/1/fhome/fblank/attrib*")) or die("Can't remove the attributes: $!\n");
@@ -1163,6 +1167,14 @@ subtest 'extended attributes' => sub {
     is($md5->('/all/alpha/0/etc'),             -ENODATA(),             'directory');
     is($md5->('/latest/alpha'),                -ENODATA(),             'virtual symlink');
     is_deeply([$Fuse{listxattr}->('/all/alpha/0/etc/fstab')], [0], 'not listed');
+    is($md5->('/all/special/1/home/lost'), -ENODATA(), 'hardlink whose attributes are missing');
+    my $entry = SampleBackups::file("x\n", xattr => {'user.backuppc.md5' => 'original'});
+    SampleBackups::store($Bpc, 'flux', 9, {home => {'/files' => {x => $entry}}});
+    unlink(glob("$Top/pc/flux/9/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+    SampleBackups::store($Bpc, 'flux', 9, {home => {'' => {files => SampleBackups::directory()}}});
+    SampleBackups::backups($Bpc, 'flux', {num => 9});
+    next_check();
+    is($md5->('/all/flux/9/home/files/x'), 'original', 'stored attribute with the same name');
 
     is_deeply([$Fuse{listxattr}->('/all/special/1/home/acl')], ['system.posix_acl_access', 0],
         'converted ACL listed instead of the stored one');
@@ -1283,6 +1295,9 @@ subtest 'ACL masks' => sub {
             "mask $mask",
         );
     }
+    my $setgid = kernel_acls({mode => oct('2600'), xattr => {'user.rsync.%aacl' => $stored}});
+    my @tags   = unpack('V (vvV)*', $setgid->{'system.posix_acl_access'});
+    is("@tags[10, 11]", '16 0', 'mask of a file with the setgid bit and without group permissions');
     my $default = pack('V*', 7, 5, 4, 0, 2001, 0x80000007);
     my $acls    = kernel_acls({mode => oct('777'), xattr => {'user.rsync.%dacl' => $default}});
     my(undef, @acl) = unpack('V (vvV)*', $acls->{'system.posix_acl_default'});
