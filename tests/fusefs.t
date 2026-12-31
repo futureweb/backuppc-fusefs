@@ -9,11 +9,12 @@ use strict;
 use warnings;
 
 use Digest::MD5 qw(md5_hex);
-use Errno qw(EACCES EIO EMFILE ENODATA ENOENT EROFS ESTALE);
+use Errno qw(EACCES EBUSY EIO EMFILE ENODATA ENOENT EROFS ESTALE);
 use Fcntl qw(:mode);
 use FindBin;
 use POSIX qw(strftime);
 use Test::More;
+use Time::HiRes qw(sleep);
 
 use lib "$FindBin::Bin/lib";
 
@@ -836,6 +837,170 @@ subtest 'attributes replaced while they are read' => sub {
     next_check();
 };
 
+
+# Return the entries of the directory "home" of backup $num of host "flux" or the error, followed by the
+# contents of the file "notes".
+sub flux
+{
+    my($num) = @_;
+    my $home = "/all/flux/$num/home";
+    return names($home) . ', ' . contents("$home/notes");
+}
+
+subtest 'directories that BackupPC is changing' => sub {
+    my $busy = 'error ' . -EBUSY();
+    my $busy_file = sub { return attributes("/all/flux/$_[0]/home/notes")->{error} // 0 };
+    my $store = sub {
+        my($num, $files, @other) = @_;
+        unlink(glob("$Top/pc/flux/$num/fhome/attrib*"));
+        SampleBackups::store($Bpc, 'flux', $num, {home => {'' => $files, @other}});
+    };
+    my $sub  = SampleBackups::directory();
+    my $file = \&SampleBackups::file;
+    my $list = sub {
+        sleep(0.05);    # the list has to be newer than the attributes
+        SampleBackups::backups($Bpc, 'flux', @_);
+        sleep(0.05);
+        next_check();
+    };
+    my @incr = (type => 'incr', noFill => 1, level => 1);
+    SampleBackups::write_text("$Top/conf/hosts", read_text("$Top/conf/hosts") . "flux 0 test\n");
+
+    # A backup in progress: backup 1 contains the previous attributes of the changed directory last.
+    SampleBackups::store($Bpc, 'flux', 1, {'' => {'' => {home => $sub}}});
+    $store->(1, {notes => $file->("1\n"), sub => $sub}, '/sub' => {inner => $file->("inner\n")});
+    mkdir("$Top/pc/flux/0") or die("Can't create backup 0: $!\n");
+    $list->({num => 0, @incr}, {num => 1, type => 'active', startTime => CORE::time()});
+    is(flux(0), "notes sub, 1\n", 'nothing has changed yet');
+    $store->(1, {notes => $file->("2\n"), sub => $sub});
+    discard_cache();
+    like(messages(sub { is(names('/all/flux/0/home'), $busy, 'changed directory') }),
+        qr/BackupPC is changing backup 0 of flux/, 'message');
+    is($busy_file->(0), -EBUSY(), 'changed file');
+    is(names('/all/flux/0/home/sub'), 'inner', 'subdirectory');
+    is(flux(1), "notes sub, 2\n", 'backup in progress');
+    is(names('/versions/flux/home'), '', 'not included in /versions');
+    sleep(0.05);
+    $store->(0, {notes => $file->("1\n")});
+    $Elapsed += 11;
+    is(flux(0), "notes sub, 1\n", 'the previous attributes are available');
+    is(names('/versions/flux/home/notes'), date(0), 'included in /versions');
+
+    # Both attributes are written while the program reads them.
+    unlink(glob("$Top/pc/flux/0/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+    $store->(1, {notes => $file->("1\n"), sub => $sub});
+    $list->({num => 0, @incr}, {num => 1, type => 'active', startTime => CORE::time()});
+    $store->(1, {notes => $file->("2\n"), sub => $sub});
+    sleep(0.05);
+    discard_cache();
+    names('/all/flux/0');
+    is(during('read_chain', sub { $store->(0, {notes => $file->("1\n")}) }, sub { flux(0) }),
+        "notes sub, 1\n", 'the attributes are read again');
+
+    # Backup 1 is deleted, and its attributes are added to backup 0.
+    $store->(2, {notes => $file->("3\n"), sub => $sub});
+    SampleBackups::store($Bpc, 'flux', 2, {'' => {'' => {home => $sub}}});
+    unlink(glob("$Top/pc/flux/0/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+    $store->(1, {notes => $file->("2\n")});
+    $list->({num => 0, @incr}, {num => 1, @incr}, {num => 2});
+    is(flux($_), "notes sub, 2\n", "backup $_ before the removal") foreach ( 0, 1 );
+    mkdir("$Top/pc/flux/0/refCnt") or die("Can't create a directory: $!\n");
+    SampleBackups::write_text("$Top/pc/flux/0/refCnt/needFsck.del", '');
+    sleep(0.05);
+    discard_cache();
+    is(flux(0), "notes sub, 2\n", 'this directory has not been processed yet');
+    unlink(glob("$Top/pc/flux/1/fhome/attrib*")) or die("Can't remove the attributes: $!\n");
+    discard_cache();
+    is(names("/all/flux/$_/home"), $busy, "backup $_ while the attributes are moved")
+      foreach ( 0, 1 );
+    $store->(0, {notes => $file->("2\n")});
+    $Elapsed += 11;
+    is(flux(0), "notes sub, 2\n", 'the attributes have been moved');
+    unlink("$Top/pc/flux/0/refCnt/needFsck.del") or die("Can't remove a file: $!\n");
+    $list->({num => 0, @incr}, {num => 2});
+    is(flux(0), "notes sub, 2\n", 'the backup has been removed');
+
+    # The list contains a backup that does not exist, or the last backup is incomplete.
+    $list->({num => 0, @incr}, {num => 1, @incr}, {num => 2});
+    rename("$Top/pc/flux/1", "$Top/pc/flux/moved") or die("Can't rename backup 1: $!\n");
+    $list->({num => 0, @incr}, {num => 1, @incr}, {num => 2, endTime => 1});
+    like(messages(sub { is(names('/all/flux/0/home'), 'error ' . -EIO(), 'missing backup') }),
+        qr{flux/1 does not exist}, 'message');
+    $list->({num => 0, @incr}, {num => 2, @incr});
+    is(names('/all/flux/0/home'), 'error ' . -EIO(), 'the last backup consists of differences');
+};
+
+subtest 'directory deleted during a backup' => sub {
+    my $dir  = SampleBackups::directory();
+    my $file = \&SampleBackups::file;
+    SampleBackups::store($Bpc, 'flux', 21, {
+        ''   => {'' => {home => $dir}},
+        home => {'' => {sub => $dir}, '/sub' => {one => $file->("1\n"), two => $file->("2\n")}},
+    });
+    mkdir("$Top/pc/flux/20") or die("Can't create backup 20: $!\n");
+    sleep(0.05);
+    SampleBackups::backups($Bpc, 'flux', {num => 20, type => 'incr', noFill => 1},
+        {num => 21, type => 'active', startTime => CORE::time()});
+    sleep(0.05);
+    next_check();
+    is(names('/all/flux/20/home/sub'), 'one two', 'before the removal');
+
+    # Only a part of the previous attributes has been written.
+    unlink(glob("$Top/pc/flux/21/fhome/{,fsub/}attrib*")) == 2 && rmdir("$Top/pc/flux/21/fhome/fsub")
+      or die("Can't remove the directory: $!\n");
+    SampleBackups::store($Bpc, 'flux', 20,
+        {home => {'' => {sub => $dir}, '/sub' => {two => $file->("2\n")}}});
+    discard_cache();
+    is(names('/all/flux/20/home/sub'), 'error ' . -EBUSY(), 'incomplete attributes');
+
+    SampleBackups::store($Bpc, 'flux', 20,
+        {home => {'/sub' => {one => $file->("1\n"), two => $file->("2\n")}}});
+    SampleBackups::backups($Bpc, 'flux',
+        {num => 20, type => 'incr', noFill => 1}, {num => 21, type => 'incr'});
+    next_check();
+    is(names('/all/flux/20/home/sub'), 'one two', 'the backup is complete');
+
+    # BackupPC creates temporary files in this directory when it restores files.
+    sleep(0.05);
+    mkdir("$Top/pc/flux/20/temporary") or die("Can't create a directory: $!\n");
+    discard_cache();
+    is(names('/all/flux/20'), 'home', 'a change of the top directory has no effect');
+};
+
+subtest 'hardlinks in a backup in progress' => sub {
+    my %link  = (nlinks => 2, inode => 7);
+    my $entry = SampleBackups::file('', %link);
+    SampleBackups::store($Bpc, 'flux', 9,
+        {'' => {'' => {home => SampleBackups::directory()}}, home => {'' => {one => $entry}}});
+    SampleBackups::store_inode('flux', 9, 7, SampleBackups::file("old\n", %link));
+    mkdir("$Top/pc/flux/8") or die("Can't create backup 8: $!\n");
+    sleep(0.05);
+    SampleBackups::backups($Bpc, 'flux',
+        {num => 8, type => 'incr', noFill => 1},
+        {num => 9, type => 'active', startTime => CORE::time()});
+    sleep(0.05);
+    next_check();
+    is(contents('/all/flux/8/home/one'), "old\n", 'unchanged');
+    SampleBackups::store_inode('flux', 9, 7, SampleBackups::file("new\n", %link));
+    discard_cache();
+    is(attributes('/all/flux/8/home/one')->{error}, -EBUSY(), 'changed');
+    is(names('/all/flux/8/home'), 'one', 'the directory is not affected');
+    sleep(0.05);
+    SampleBackups::store_inode('flux', 8, 7, SampleBackups::file("old\n", %link));
+    $Elapsed += 11;
+    is(contents('/all/flux/8/home/one'), "old\n", 'the previous attributes are available');
+    is(contents('/all/flux/9/home/one'), "new\n", 'backup in progress');
+};
+
+subtest 'copy of the latest backup' => sub {
+    my %copy = (startTime => 1_700_000_000, endTime => 1_700_000_100);
+    SampleBackups::backups($Bpc, 'flux', {num => 9}, {num => 10, startTime => $copy{startTime}});
+    next_check();
+    is(target('/latest/flux'), '../all/flux/10', 'two backups');
+    SampleBackups::backups($Bpc, 'flux', {num => 9, %copy}, {num => 10, %copy});
+    next_check();
+    is(target('/latest/flux'), '../all/flux/9', 'the copy made for the next backup is skipped');
+};
 
 subtest 'unreadable list of hosts' => sub {
     plan(skip_all => 'root can read all files') if ( $> == 0 );
