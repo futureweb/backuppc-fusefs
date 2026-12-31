@@ -359,6 +359,9 @@ subtest 'mount options' => sub {
     ok($options{ro} && !$options{rw}, 'always read-only');
     add_mount_options('rw,nofail');
     unlike(mount_options(), qr/(^|,)(rw|nofail)(,|$)/, 'options of /etc/fstab ignored');
+    add_mount_options('dev,suid');    # as added by mount.fuse
+    unlike(mount_options(), qr/(^|,)(dev|suid)(,|$)/, 'no privileges through setuid or device files');
+    like(mount_options(), qr/(^|,)nodev,(.*,)?nosuid(,|$)/, 'disabled explicitly');
     ok(!$options{default_permissions}, 'default option disabled with no_');
     ok($options{'fsname=backuppc-fusefs'}, 'default filesystem name');
     add_mount_options('fsname=test');
