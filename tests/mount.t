@@ -268,6 +268,18 @@ subtest 'signals' => sub {
 
 # Only one command is available. It is imitated, because umount requires root.
 subtest 'unmount without fusermount' => sub {
+    # Some packages of BackupPC always use the configuration of the system. If it sets the search
+    # path, the program does not find the commands of this test.
+    {
+        local $ENV{PATH} = $Copy;
+        my $new = 'BackupPC::Lib->new(@ARGV, 1); print $ENV{PATH}';
+        my @lib = map { "-I$_" } @INC;
+        open(my $fh, '-|', $^X, @lib, '-MBackupPC::Lib', '-e', $new, $Top, '', "$Top/conf")
+          or die("Can't run Perl: $!\n");
+        plan(skip_all => 'the search path is set by the BackupPC configuration of the system')
+          if ( <$fh> ne $Copy );
+    }
+
     my($fusermount) = grep { -x } map { "$_/fusermount" } split(/:/, $ENV{PATH});
     foreach my $command ( qw(fusermount3 umount) ) {
         my $dir = "$Copy/only-$command";

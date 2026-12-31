@@ -106,6 +106,9 @@ Mount the backups when the system starts, by means of an entry in `/etc/fstab`:
 /usr/local/bin/backuppc-fusefs.pl /mnt/backups fuse allow_other,nofail 0 0
 ```
 
+The program is then run by root, and executes the Perl code in the BackupPC configuration, which
+user `backuppc` can normally modify. To avoid this, run it as a [service](#service) instead.
+
 By default, only the user who mounts the filesystem can access it. This excludes root. To give
 access to others:
 
@@ -121,6 +124,37 @@ require `user_allow_other` in `/etc/fuse.conf`.
 
 `backuppc-fusefs.pl --help` summarises the options, and `backuppc-fusefs.pl --man` displays the
 complete manual.
+
+## Service
+
+On systems with systemd, the program can also be run as a service instead of using `/etc/fstab`. The
+service mounts the backups when the system starts, and mounts them again if the program fails. It is
+run by user `backuppc`, and requires `user_allow_other` in `/etc/fuse.conf`:
+
+```
+sudo install -m 644 systemd/backuppc-fusefs.service /etc/systemd/system/
+sudo install -d -o backuppc -g backuppc -m 750 /mnt/backups
+sudo systemctl daemon-reload
+sudo systemctl enable --now backuppc-fusefs
+```
+
+Root and the members of group `backuppc` have access. To change the mount point or the options, run
+`sudo systemctl edit backuppc-fusefs`, enter the new settings, and restart the service:
+
+```
+[Service]
+Environment="MOUNTPOINT=/srv/backups"
+Environment="OPTIONS=-o allow_other --exclude-hosts test"
+```
+
+Display the state and the messages of the service, or remove it:
+
+```
+systemctl status backuppc-fusefs
+journalctl -u backuppc-fusefs
+sudo systemctl disable --now backuppc-fusefs
+sudo rm /etc/systemd/system/backuppc-fusefs.service
+```
 
 ## Differences from backuppcfs.pl
 

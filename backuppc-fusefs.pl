@@ -123,10 +123,11 @@
 # CHANGELOG
 #
 #   0.9.4   2026-12-30   Renamed /versions-attributes to /versions-metadata. Added the mount
-#                        option nofail, and documented mounting by means of /etc/fstab. The
-#                        filesystem is also unmounted on systems without fusermount when the
-#                        program is terminated. The IDs of users and groups in the ACLs of
-#                        tar backups are looked up only once.
+#                        option nofail, and documented mounting by means of /etc/fstab. Added
+#                        an optional systemd service. The filesystem is also unmounted on
+#                        systems without fusermount when the program is terminated. The IDs
+#                        of users and groups in the ACLs of tar backups are looked up only
+#                        once.
 #
 #   0.9.3   2026-12-30   Added /versions-attributes, which lists the changes of the owner,
 #                        permissions and extended attributes of each file. Damaged or
@@ -233,17 +234,17 @@ The filesystem is always mounted read-only, and the program never modifies the b
 
 F</versions> and F</versions-metadata> are described in L</FILE VERSIONS>. Backup times are
 local times in ISO 8601 format. If several backups of a host have the same local start time,
-for example at the end of daylight saving time, an underscore is appended to the names of the
-later ones.
+for example at the end of daylight saving time, a suffix is appended to the names of the later ones:
+C<_> for the second, C<_1> for the third, C<_2> for the fourth, and so on.
 
 Each share is located at the path that corresponds to its name. For example, the shares C</> and
 C</boot/firmware> together reproduce the filesystem of the host, whereas a share named C<home>
-appears as the directory F<home>. If a file already exists at the location of a share, an
-underscore is appended to the name of the share.
+appears as the directory F<home>. If a file already exists at the location of a share, a suffix of
+the same kind is appended to the name of the share.
 
 If a directory exists in several shares, for example in shares named C<home> and C</home>, it
-contains the files of all of them and has the attributes of the first. An underscore is appended to
-the names of files that already exist in a preceding share.
+contains the files of all of them and has the attributes of the first. Such a suffix is also
+appended to the names of files that already exist in a preceding share.
 
 The symlinks named F<latest> and F<oldest>, and those in F</latest> and F</oldest>, refer to
 completed backups only. Partial backups and backups in progress are skipped, because files can be
@@ -708,7 +709,12 @@ on request:
   sudo mount /mnt/backups
   sudo umount /mnt/backups
 
-This requires mount.fuse(8), which is part of the package fuse. The program is run by root.
+This requires mount.fuse(8), which is part of the package fuse.
+
+The program is run by root, and executes the Perl code in the configuration file F<config.pl> of
+BackupPC. Any user who can modify this file, which normally includes user backuppc, can therefore
+execute commands as root. To avoid this, run the program as a systemd service by user backuppc
+instead. The service file and its instructions are part of the distribution of this program.
 
 =head1 EXAMPLES
 
@@ -816,8 +822,9 @@ F</versions-metadata>.
 =item *
 
 If the current user is not permitted to read the list of backups of a host, accessing the
-directories of that host results in the error "Permission denied", and a message is logged. The host
-is omitted from F</latest> and F</oldest>. A host without any backups is displayed as empty.
+directories of that host results in the error "Permission denied". If the list is damaged and
+contains no valid backups, the result is an I/O error. In both cases, a message is logged, and the
+host is omitted from F</latest> and F</oldest>. A host without any backups is displayed as empty.
 
 =item *
 
@@ -830,7 +837,8 @@ displayed as empty and a message is logged.
 
 If the stored contents of a file are damaged or shorter than its recorded size, reading the file
 results in an I/O error at that point, and a message is logged. The checksum of compressed contents
-is verified when the end of the file is read. The MD5 checksum of the file is not.
+is verified when the end of the file is read. The MD5 checksum is verified only for symlinks and
+device files.
 
 =item *
 
@@ -1251,14 +1259,20 @@ sub read_backup_list
     }
 }
 
-# Return the error code if the backup list of a host exists but cannot be read, and 0 otherwise.
-# BackupInfoRead() returns an empty list in both cases.
+# If BackupInfoRead() has returned an empty list, determine the reason. Return an error code if the
+# backup list of the host cannot be read or contains no valid records, and 0 if there are no
+# backups, in which case the file is missing or empty.
 sub backup_list_error
 {
     my($state) = @_;
 
     my $file = "$state->{location}/backups";
-    return 0 if ( open(my $fh, '<', $file) || $! == ENOENT );
+    if ( open(my $fh, '<', $file) ) {
+        return 0 if ( -z $fh );
+        log_error("the list of backups of $state->{host} is damaged: $file");
+        return EIO;
+    }
+    return 0 if ( $! == ENOENT );
     my $error = $! + 0;
     log_error("can't read the list of backups of $state->{host}: $file: $!");
     return $error;
@@ -2280,23 +2294,27 @@ sub open_contents
         log_error("can't open $file: $error");
 
         # The file exists in the backup. If the error was ENOENT, applications such as rsync and tar
-        # would assume that the file has been deleted in the meantime, and ignore it.
-        $! = $error == ENOENT ? EIO : $error;
+        # would assume that the file has been deleted in the meantime, and ignore it. The library
+        # does not always set an error code.
+        $! = $error && $error != ENOENT ? $error : EIO;
     }
     return $zio;
 }
 
-# Return the contents of a symlink, device file or BackupPC 3 hardlink.
+# Return the contents of a symlink, device file or BackupPC 3 hardlink, which are never empty. They
+# are verified by means of the digest, which is their MD5 checksum. BackupPC 3 does not store it.
 sub read_whole
 {
     my($entry) = @_;
 
     my $zio    = open_contents($entry) or die({errno => $! + 0});
     my $length = $zio->read(\my $data, MAX_LINK_DATA);
-    my $rest   = $length > 0 ? $zio->read(\my $unused, 1) : 0;    # verifies the checksum
+    my $rest   = $length > 0 ? $zio->read(\my $unused, 1) : 0;    # verifies the compressed data
     $zio->close();
-    die("the stored contents are damaged\n") if ( $length < 0 || $rest < 0 );
-    return $length ? $data : '';
+    my $digest = substr($entry->{digest} // '', 0, 16);
+    die("the stored contents are damaged\n")
+      if ( $length <= 0 || $rest < 0 || (length($digest) && md5($data) ne $digest) );
+    return $data;
 }
 
 # Return the device number of a device file. BackupPC stores it as the string "major,minor".
@@ -2578,7 +2596,7 @@ sub fuse_open
     return (0, {}) if ( !$entry->{size} && !$entry->{damaged} );
     return -EMFILE() if ( $OpenFiles >= $MaxOpenFiles );
     my $zio = open_contents($entry);
-    return -($! + 0 || EIO) if ( !defined($zio) );
+    return -($! + 0) if ( !defined($zio) );
     $OpenFiles++;
     return (0, {zio => $zio, position => 0, size => $entry->{size}});
 }

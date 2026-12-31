@@ -152,6 +152,8 @@ my $Data = "$Top/pc/special";
 my $Checksum = SampleBackups::file("wrong checksum\n");
 my %Long = map { $_ => SampleBackups::file("$_\n" . SampleBackups::long_text()) }
   qw(intact short corrupt);
+my %Links = map { $_ => SampleBackups::symlink_to($_) } qw(emptied replaced target);
+my $Device = SampleBackups::device('5,77');
 my $Acl = "user::rw-\nuser:any:r--:1234\ngroup::r--\nmask::r--\nother::---";
 SampleBackups::store($Bpc, 'special', $_, {
     ''   => {'' => {home => SampleBackups::directory()}},
@@ -159,7 +161,9 @@ SampleBackups::store($Bpc, 'special', $_, {
         '' => {
             (map { $_ => SampleBackups::directory() }
                   qw(blank compressed damaged incomplete invalid private)),
-            %Long,
+            %Long, %Links,
+            device => $Device,
+            notes  => SampleBackups::file("notes $_\n"),
             absent => SampleBackups::file('', size => 5),
             acl    => SampleBackups::file("acl\n", xattr => {'user.gtar.%aacl' => $Acl}),
             linked   => SampleBackups::file("$_\n", nlinks => 2, inode => 7),
@@ -214,6 +218,18 @@ SampleBackups::damage_checksum(SampleBackups::pool_file($Bpc, $Checksum));
     print $fh "\xFF" x 4096;
     close($fh) or die("Can't change $corrupt: $!\n");
 }
+
+# Replace the contents of two symlinks and a device file by nothing or by other data.
+{
+    my %contents = (emptied => '', replaced => 'other', device => '5,78');
+    foreach my $name ( sort(keys(%contents)) ) {
+        my $file = SampleBackups::pool_file($Bpc, $Links{$name} || $Device);
+        unlink($file) or die("Can't remove $file: $!\n");
+        my $zio = BackupPC::XS::FileZIO::open($file, 1, SampleBackups::COMPRESS);
+        $zio->write(\$contents{$name});
+        $zio->close();
+    }
+}
 my $Start = 1_700_000_000;
 SampleBackups::backups(
     $Bpc, 'special',
@@ -247,6 +263,7 @@ SampleBackups::store_v3($Bpc, 'old', 0, '/', {
     '/etc' => {
         fstab  => {data => "old\n"},
         link   => {type => BPC_FTYPE_SYMLINK, data => 'fstab'},
+        wrong  => {type => BPC_FTYPE_SYMLINK, data => 'fstab'},
         hard   => {type => BPC_FTYPE_HARDLINK, data => 'etc/fstab'},
         broken => {type => BPC_FTYPE_HARDLINK, data => 'etc/none'},
         loop   => {type => BPC_FTYPE_HARDLINK, data => 'etc/loop'},
@@ -256,6 +273,7 @@ SampleBackups::store_v3($Bpc, 'old', 1, '/', {
     ''     => {etc => {type => BPC_FTYPE_DIR}},
     '/etc' => {fstab => {data => "changed\n"}},
 });
+SampleBackups::damage_checksum("$Top/pc/old/0/f%2f/fetc/fwrong");
 SampleBackups::backups(
     $Bpc, 'old',
     {num => 0, version => '3.3.2'}, {num => 1, version => '3.3.2', type => 'incr', level => 1},
@@ -512,11 +530,13 @@ subtest 'hardlinks' => sub {
 
 subtest 'BackupPC 3' => sub {
     my $etc = '/all/old/0/etc';
-    is(names($etc), 'broken fstab hard link loop', 'full backup');
-    is(names('/all/old/1/etc'), 'broken fstab hard link loop', 'incremental backup');
+    is(names($etc), 'broken fstab hard link loop wrong', 'full backup');
+    is(names('/all/old/1/etc'), 'broken fstab hard link loop wrong',
+        'incremental backup');
     is(contents("$etc/fstab"), "old\n", 'contents');
     is(contents('/all/old/1/etc/fstab'), "changed\n", 'changed contents');
     is(target("$etc/link"), 'fstab', 'symlink');
+    messages(sub { is(target("$etc/wrong"), -EIO(), 'symlink with a wrong checksum') });
 
     my($hard) = grep { ref($_) && $_->[1] eq 'hard' } $Fuse{readdir}->($etc, 0);
     my $found = attributes("$etc/hard");
@@ -824,6 +844,24 @@ subtest 'unreadable list of backups' => sub {
     is(names('/all/empty'), '', 'a host without backups is empty');
 };
 
+subtest 'damaged list of backups' => sub {
+    my $list = "$Top/pc/locked/backups";
+    my $text = read_text($list);
+    my $log  = messages(sub {
+        SampleBackups::write_text($list, "\0" x 100);
+        next_check();
+        is(names("/$_/locked"), 'error ' . -EIO(), "/$_") foreach ( qw(all versions) );
+        unlike(names('/latest'), qr/locked/, 'no latest backup');
+    });
+    like($log, qr/the list of backups of locked is damaged: /, 'message');
+    SampleBackups::write_text($list, '');
+    next_check();
+    is(names('/all/locked'), '', 'an empty list is valid');
+    SampleBackups::write_text($list, $text);
+    next_check();
+    like(names('/all/locked'), qr/^0 /, 'accessible again without a new mount');
+};
+
 subtest 'errors' => sub {
     my $kernel = SampleBackups::file("kernel\n");
     unlink($Bpc->MD52Path($kernel->{digest}, $kernel->{compress}))
@@ -871,6 +909,17 @@ subtest 'damaged contents' => sub {
           foreach ( 0, 1 );
     });
     like($text, qr{\Q$home/$_\E}, "message, $_ file") foreach ( qw(short corrupt) );
+    messages(sub {
+        is(target("$home/$_"), -EIO(), "$_ symlink") foreach ( qw(emptied replaced) );
+        is(attributes("$home/device")->{error}, -EIO(), 'device file');
+
+        # The library does not always set an error code.
+        no warnings 'redefine';
+        local *BackupPC::XS::FileZIO::open = sub { $! = 0; return };
+        is(target("$home/target"),    -EIO(), 'symlink that cannot be opened');
+        is(contents("$home/notes"), 'error ' . -EIO(), 'file that cannot be opened');
+    });
+    is(target("$home/target"), 'target', 'intact symlink');
     is(contents("$home/intact", 10, $Long{intact}{size}), '', 'read at the end of an intact file');
 };
 

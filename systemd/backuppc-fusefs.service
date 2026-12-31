@@ -1,0 +1,37 @@
+# systemd service for backuppc-fusefs.pl, which mounts the backups of BackupPC.
+#
+# This service is optional. It requires the program in /usr/local/bin, a mount point that belongs
+# to user backuppc, and the setting user_allow_other in /etc/fuse.conf. See README.md.
+#
+# Change settings with "systemctl edit backuppc-fusefs" instead of editing this file.
+
+[Unit]
+Description=Filesystem of BackupPC backups
+Documentation=https://github.com/puterboy/backuppc-fusefs
+After=local-fs.target remote-fs.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# Mount point and command line options. By default, root and group backuppc have access.
+Environment="MOUNTPOINT=/mnt/backups"
+Environment="OPTIONS=-G backuppc -m 750 -o allow_other"
+
+# The program continues in the background once the filesystem is mounted, and unmounts it when the
+# service is stopped.
+Type=forking
+User=backuppc
+ExecStart=/usr/local/bin/backuppc-fusefs.pl $OPTIONS ${MOUNTPOINT}
+
+# Remove the unusable mount that remains if the program is killed. It cannot be listed, but still
+# appears to exist, because the kernel has cached its attributes.
+ExecStopPost=-/bin/sh -c 'ls "$MOUNTPOINT" >/dev/null 2>&1 || fusermount -uzq "$MOUNTPOINT"'
+Restart=on-failure
+RestartSec=5
+
+# Options that restrict the service, such as NoNewPrivileges, PrivateTmp and ProtectSystem, cannot
+# be used. They prevent fusermount from mounting, or hide the mounted filesystem from other
+# processes.
+
+[Install]
+WantedBy=multi-user.target
