@@ -36,6 +36,9 @@
   pull request by Andreas Schnederle-Wagner, like the following changes up to the setting `MyPath`.
 - `/latest` does not refer to the copy of a backup that BackupPC makes before it starts the next
   one.
+- A backup whose directory is missing, although it is in the list of backups, results in an I/O
+  error. The same applies to earlier backups that depend on it. Previously, they could be displayed
+  with the contents of a later backup.
 - Reading a file whose damaged contents are longer than its recorded size results in an I/O error.
   Previously, such damage was often not detected.
 - Files can be opened reliably while many processes read a backup that has just changed. Previously,

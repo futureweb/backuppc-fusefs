@@ -1133,6 +1133,30 @@ subtest 'deletion without a merge' => sub {
     is($list->(), $Busy, 'whole backup removed');
 };
 
+subtest 'missing backup' => sub {
+    create_flux();
+    SampleBackups::store($Bpc, 'flux', 2, {'' => {'' => {home => SampleBackups::directory()}}});
+    change_backup(2, flux_home("2\n"));
+    change_backup(1, flux_home("1\n"));
+    change_list({num => 0, @Incr}, {num => 1, @Incr}, {num => 2});
+    is(notes(0), "1\n", 'complete');
+    rename("$Top/pc/flux/1", "$Top/pc/flux/moved") or die("Can't rename backup 1: $!\n");
+    discard_cache();
+    my $text = messages(sub {
+        is(names("/all/flux/$_"), 'error ' . -EIO(), "backup $_") foreach ( 0, 1 );
+    });
+    like($text, qr{flux/1 does not exist}, 'message');
+    is(notes(2), "2\n", 'later backup');
+    is(names('/versions/flux/home/notes'), date(2), 'not included in /versions');
+
+    # BackupPC removes the directory of a deleted backup before it updates the list.
+    mkdir("$Top/pc/flux/0/refCnt") or die("Can't create a directory: $!\n");
+    SampleBackups::write_text("$Top/pc/flux/0/refCnt/needFsck.del", '');
+    change_backup(0, flux_home("1\n"));
+    is(notes(0), "1\n", 'merged into the preceding backup');
+    messages(sub { is(names('/all/flux/1'), $Busy, 'deleted backup') });
+};
+
 subtest 'copy of the latest backup' => sub {
     my %time = (startTime => 1_700_000_000, endTime => 1_700_000_100);
     change_list({num => 1}, {num => 2, startTime => $time{startTime}});

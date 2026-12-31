@@ -892,6 +892,12 @@ F</versions-metadata>.
 
 =item *
 
+If the list of backups contains a backup whose directory does not exist, accessing this backup, or
+an earlier one that is stored as differences from it, results in an I/O error, and a message is
+logged.
+
+=item *
+
 If the current user is not permitted to read the list of backups of a host, accessing the
 directories of that host results in the error "Permission denied". If the list is damaged and
 contains no valid backups, the result is an I/O error. In both cases, a message is logged, and the
@@ -2287,6 +2293,7 @@ sub load_backup
 {
     my($state, $backup) = @_;
     my $tree = {layers => [], below => {}};
+    check_existence($state, $backup);
 
     # BackupPC 4 stores the shares as entries of a directory at the top of the backup. Method
     # shareList() of BackupPC::View is not used for these backups, because it can return the
@@ -2311,6 +2318,30 @@ sub load_backup
         $node->{entry} ||= $shares->{$share};
     }
     return load_layers($state, $backup, $tree->{layers}, $tree);
+}
+
+# Fail if a backup, or a later one on which it depends, is in the list but does not exist on disk.
+# Its contents would otherwise appear to be those of the next backup. This is not an error while the
+# backup is being deleted, if its attributes have been merged into the preceding one.
+sub check_existence
+{
+    my($state, $backup) = @_;
+
+    my $backups = $state->{backups};
+    foreach my $i ( $backup->{index} .. $#$backups ) {
+        my $source = $backups->[$i];
+        if ( !-d $source->{location} ) {
+            await_renaming($state, $source);
+            my $is_merged = $i && deletion_time($state, $backups->[$i - 1]);
+            if ( !$is_merged && !-d $source->{location} ) {
+                log_error(
+                    "$source->{location} does not exist, although it is in the list of backups");
+                die({errno => EIO});
+            }
+        }
+        last if ( $source->{isLegacy} || !$source->{noFill} );
+    }
+    return;
 }
 
 # Return true if a backup contains share directories on disk. A backup that is stored as a set of
